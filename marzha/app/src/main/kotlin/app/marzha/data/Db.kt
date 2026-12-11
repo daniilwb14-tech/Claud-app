@@ -14,6 +14,8 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import app.marzha.core.AdDay
+import app.marzha.core.Supply
+import app.marzha.core.SupplyItem
 import app.marzha.core.ClusterStock
 import app.marzha.core.Expense
 import app.marzha.core.ExpenseKind
@@ -76,6 +78,20 @@ data class ClusterStockE(
 fun ClusterStockE.toCore() = ClusterStock(sku, clusterId, cluster, available, transit, returning, perDay)
 fun ClusterStock.toE() = ClusterStockE(sku, clusterId, cluster, available, transit, returning, perDay)
 
+/** Поставка FBO на склад Ozon. */
+@Entity(tableName = "supply")
+data class SupplyE(
+    @PrimaryKey val supplyId: Long, val orderId: Long, val orderNumber: String, val state: String, val created: String,
+    val updated: String, val timeslot: String, val dropoff: String, val warehouse: String, val clusterId: Long,
+    val arrival: String, val bundleId: String, val crossdock: Boolean,
+)
+
+@Entity(tableName = "supply_item", primaryKeys = ["supplyId", "sku"])
+data class SupplyItemE(val supplyId: Long, val sku: Long, val offerId: String, val name: String, val qty: Int)
+
+fun SupplyE.toCore(items: List<SupplyItem>) = Supply(supplyId, orderId, orderNumber, state, created, updated, timeslot, dropoff, warehouse, clusterId, arrival, bundleId, crossdock, items)
+fun Supply.toE() = SupplyE(supplyId, orderId, orderNumber, state, created, updated, timeslot, dropoff, warehouse, clusterId, arrival, bundleId, crossdock)
+
 fun ProductE.toCore() = Product(sku, offerId, name, image)
 fun Product.toE() = ProductE(sku, offerId, name, image)
 fun CostE.toCore() = UnitCost(purchase, marking, packaging, other, UnitCost.parseExtras(extras))
@@ -117,6 +133,14 @@ interface AppDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putExpenses(rows: List<ExpenseE>)
     @Query("DELETE FROM expense WHERE id = :id") suspend fun deleteExpense(id: Long)
 
+    @Query("SELECT * FROM supply") suspend fun supplies(): List<SupplyE>
+    @Query("SELECT * FROM supply_item") suspend fun supplyItems(): List<SupplyItemE>
+    @Query("DELETE FROM supply") suspend fun deleteSupplies()
+    @Query("DELETE FROM supply_item") suspend fun deleteSupplyItems()
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putSupplies(rows: List<SupplyE>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putSupplyItems(rows: List<SupplyItemE>)
+    @Query("DELETE FROM cost") suspend fun deleteCosts()
+
     @Query("SELECT * FROM cluster_stock") suspend fun clusterStocks(): List<ClusterStockE>
     @Query("DELETE FROM cluster_stock") suspend fun deleteClusterStocks()
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putClusterStocks(rows: List<ClusterStockE>)
@@ -135,8 +159,8 @@ interface AppDao {
 }
 
 @Database(
-    entities = [ProductE::class, CostE::class, FinE::class, OrderE::class, StockE::class, ExpenseE::class, AdE::class, LoadedDayE::class, AccTypeE::class, ClusterStockE::class],
-    version = 5,
+    entities = [ProductE::class, CostE::class, FinE::class, OrderE::class, StockE::class, ExpenseE::class, AdE::class, LoadedDayE::class, AccTypeE::class, ClusterStockE::class, SupplyE::class, SupplyItemE::class],
+    version = 6,
     exportSchema = false,
 )
 abstract class Db : RoomDatabase() {
@@ -179,13 +203,29 @@ abstract class Db : RoomDatabase() {
             }
         }
 
+        /** Версия 6: поставки и их состав. */
+        private val migration5to6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `supply` (`supplyId` INTEGER NOT NULL, `orderId` INTEGER NOT NULL, `orderNumber` TEXT NOT NULL, " +
+                        "`state` TEXT NOT NULL, `created` TEXT NOT NULL, `updated` TEXT NOT NULL, `timeslot` TEXT NOT NULL, `dropoff` TEXT NOT NULL, " +
+                        "`warehouse` TEXT NOT NULL, `clusterId` INTEGER NOT NULL, `arrival` TEXT NOT NULL, `bundleId` TEXT NOT NULL, " +
+                        "`crossdock` INTEGER NOT NULL, PRIMARY KEY(`supplyId`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `supply_item` (`supplyId` INTEGER NOT NULL, `sku` INTEGER NOT NULL, `offerId` TEXT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `qty` INTEGER NOT NULL, PRIMARY KEY(`supplyId`, `sku`))"
+                )
+            }
+        }
+
         private val instances = HashMap<String, Db>()
 
         /** База кабинета: у каждого кабинета свой файл. */
         fun get(context: Context, name: String = "marzha.db"): Db = synchronized(this) {
             instances.getOrPut(name) {
                 Room.databaseBuilder(context.applicationContext, Db::class.java, name)
-                    .addMigrations(migration1to2, migration2to3, migration3to4, migration4to5)
+                    .addMigrations(migration1to2, migration2to3, migration3to4, migration4to5, migration5to6)
                     .fallbackToDestructiveMigration()
                     .build()
             }

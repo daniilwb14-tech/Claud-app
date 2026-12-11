@@ -9,6 +9,9 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import app.marzha.core.ApiException
 import app.marzha.core.CampaignLine
+import app.marzha.core.CostsSheet
+import app.marzha.core.Supply
+import app.marzha.core.SupplyItem
 import app.marzha.core.CategoryStat
 import app.marzha.core.OzonClient
 import app.marzha.core.ClusterPlan
@@ -28,6 +31,7 @@ import app.marzha.core.demoData
 import app.marzha.core.describeError
 import app.marzha.data.Db
 import app.marzha.data.Profiles
+import app.marzha.data.SupplyItemE
 import app.marzha.data.Store
 import app.marzha.data.Sync
 import app.marzha.data.toCore
@@ -198,6 +202,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         typeLines = emptyList()
         clusterPlan = null
         recentReport = null
+        supplies = emptyList()
+        calcBaseReport = null
         categories = emptyList()
         categoriesError = null
         calcCategory = null
@@ -226,6 +232,54 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Отчёт за последние 30 дней — источник средних для калькулятора. */
     var recentReport by mutableStateOf<Report?>(null)
         private set
+
+    /** Поставки FBO: создано, едет, принято. */
+    var supplies by mutableStateOf<List<Supply>>(emptyList())
+        private set
+
+    /** Отчёт с 1 декабря 2026 (без баллов Ozon) — для калькулятора, если продажи по новым правилам уже есть. */
+    var calcBaseReport by mutableStateOf<Report?>(null)
+        private set
+
+    /** Таблица себестоимости, расходов и настроек (Excel) — для переноса на другое устройство и как шаблон. */
+    suspend fun exportCosts(): ByteArray = withContext(Dispatchers.IO) {
+        CostsSheet.build(
+            dao.products().map { it.toCore() }.filter { it.offerId.isNotEmpty() || it.name.isNotEmpty() },
+            dao.costs().associate { it.sku to it.toCore() },
+            dao.expenses().map { it.toCore() },
+            store.settings,
+        )
+    }
+
+    /** Итог загрузки таблицы — для сообщения пользователю. */
+    class ImportResult(val costs: Int, val unknown: List<String>, val expenses: Int, val settings: Boolean, val error: String? = null)
+
+    /**
+     * Загружает таблицу: себестоимость заменяется у найденных товаров, остальные не трогаются;
+     * расходы с тем же названием обновляются, новые добавляются; настройки — если в файле есть их лист.
+     */
+    suspend fun importCosts(bytes: ByteArray): ImportResult = withContext(Dispatchers.IO) {
+        try {
+            val products = dao.products().map { it.toCore() }
+            val r = CostsSheet.parse(bytes, products, store.settings)
+            if (r.costs.isEmpty() && r.expenses.isNullOrEmpty() && r.settings == null) {
+                return@withContext ImportResult(0, r.unknown, 0, false, "В файле не нашлось ни одной суммы себестоимости. Нужны столбцы «Артикул» или «SKU» и «Закупка».")
+            }
+            db.withTransaction {
+                dao.putCosts(r.costs.map { (sku, c) -> c.toE(sku) })
+                r.expenses?.let { list ->
+                    val existing = dao.expenses().associateBy { it.name.trim().lowercase() }
+                    dao.putExpenses(list.map { e -> e.copy(id = existing[e.name.trim().lowercase()]?.id ?: 0).toE() })
+                }
+            }
+            r.settings?.let { st ->
+                withContext(Dispatchers.Main) { saveSettings(st) }
+            }
+            ImportResult(r.costs.size, r.unknown, r.expenses?.size ?: 0, r.settings != null)
+        } catch (e: Exception) {
+            ImportResult(0, emptyList(), 0, false, "Не удалось прочитать файл: ${e.message ?: e}. Нужен .xlsx или .csv.")
+        }.also { withContext(Dispatchers.Main) { recompute() } }
+    }
 
     /** Поля калькулятора нового товара: текст как введён, чтобы не мешать набирать «12,». */
     val calcFields = androidx.compose.runtime.mutableStateMapOf<String, String>()
@@ -333,6 +387,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val stock = buildStockReport(dao.stocks().map { it.toCore() }, recent, products, costMap, s, recentLoaded?.coerceAtLeast(1))
                 val ads = campaigns(dao.ads(from.toString(), to.toString()).map { it.toCore() }, from, to)
                 val clusterRows = dao.clusterStocks().map { it.toCore() }
+                val itemsBySupply = dao.supplyItems().groupBy { it.supplyId }
+                val supplyList = dao.supplies().map { e ->
+                    e.toCore(itemsBySupply[e.supplyId].orEmpty().map { SupplyItem(it.sku, it.offerId, it.name, it.qty) })
+                }
+                // С 1 декабря 2026 Ozon не начисляет баллы за скидки — для калькулятора берём продажи по новым правилам.
+                val newRules = LocalDate.of(2026, 12, 1)
+                val calcFrom = maxOf(newRules, recentFrom)
+                val calcBase = if (!recentTo.isBefore(calcFrom)) buildReport(calcFrom, recentTo, fin, orders, products, costMap, exp, s) else null
                 val plan = if (clusterRows.isEmpty()) null else buildClusterPlan(clusterRows, recent, products, s)
                 val types = dao.accTypes(from.toString(), to.toString())
                     .groupBy { it.name }
@@ -350,7 +412,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val n = countDays(from, last) { d -> (d in loaded).also { ok -> if (!ok && first == null) first = LocalDate.parse(d) } }
                     Coverage(n, countDays(from, last) { true }, first)
                 }
-                Computed(rep, stock, ads, costMap, exp, loaded, cov, types, plan, recent)
+                Computed(rep, stock, ads, costMap, exp, loaded, cov, types, plan, recent, supplyList, calcBase)
             }
             if (gen != generation) return@launch
             loadedDays = result.loaded
@@ -358,6 +420,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             typeLines = result.types
             clusterPlan = result.plan
             recentReport = result.recent
+            supplies = result.supplies
+            calcBaseReport = result.calcBase?.takeIf { it.total.netQty > 0 }
             report = result.report
             stockReport = result.stock
             campaignLines = result.ads
@@ -371,6 +435,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val costs: Map<Long, UnitCost>, val expenses: List<Expense>,
         val loaded: Set<String>, val coverage: Coverage?, val types: List<TypeLine>,
         val plan: ClusterPlan?, val recent: Report,
+        val supplies: List<Supply>, val calcBase: Report?,
     )
 
     private fun countDays(from: LocalDate, to: LocalDate, ok: (String) -> Boolean): Int {
@@ -489,6 +554,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     dao.putExpenses(d.expenses.map { it.toE() })
                     dao.putAds(d.ads.map { it.toE() })
                     dao.putClusterStocks(d.clusters.map { it.toE() })
+                    dao.putSupplies(d.supplies.map { it.toE() })
+                    dao.putSupplyItems(d.supplies.flatMap { s -> s.items.map { SupplyItemE(s.supplyId, it.sku, it.offerId, it.name, it.qty) } })
                 }
             }
             store.demo = true

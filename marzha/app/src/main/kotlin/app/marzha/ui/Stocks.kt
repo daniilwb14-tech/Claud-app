@@ -52,7 +52,7 @@ private fun urgencyColor(u: Urgency): Color = when (u) {
 }
 
 @Composable
-fun StocksScreen(vm: AppViewModel, openProduct: (Long) -> Unit, openClusters: () -> Unit) {
+fun StocksScreen(vm: AppViewModel, openProduct: (Long) -> Unit, openClusters: () -> Unit, openSupplies: () -> Unit) {
     var sort by rememberSaveable { mutableStateOf(StockSort.ALL) }
     val rep = vm.stockReport
     val listState = rememberLazyListState()
@@ -76,7 +76,7 @@ fun StocksScreen(vm: AppViewModel, openProduct: (Long) -> Unit, openClusters: ()
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text("Остатки и деньги в товаре", Modifier.padding(start = 4.dp, top = 16.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Hint("Склады Ozon, свой склад, поставки в пути и возвраты, которые едут обратно на склад.", Modifier.padding(start = 4.dp))
+            Hint("Склады Ozon, свой склад, отгруженные поставки в пути и возвраты. Созданные, но не отгруженные поставки не учитываются.", Modifier.padding(start = 4.dp))
         }
         item { SyncBanner(vm) }
         if (rep == null) {
@@ -100,6 +100,7 @@ fun StocksScreen(vm: AppViewModel, openProduct: (Long) -> Unit, openClusters: ()
             }
         }
         item { UrgentClustersCard(vm, openClusters, openProduct) }
+        item { SuppliesCard(vm, openSupplies) }
         item {
             Hint(
                 "Выручка, если продать всё по средним ценам за 30 дней (с баллами Ozon): ${rubShort(rep.expectedRevenue)}. " +

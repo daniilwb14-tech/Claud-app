@@ -14,6 +14,7 @@ class DemoData(
     val expenses: List<Expense>,
     val ads: List<AdDay>,
     val clusters: List<ClusterStock> = emptyList(),
+    val supplies: List<Supply> = emptyList(),
 )
 
 fun demoData(today: LocalDate, days: Int = 62): DemoData {
@@ -34,6 +35,7 @@ fun demoData(today: LocalDate, days: Int = 62): DemoData {
         Item("Варежки детские, розовые", "Варежки дет роз", 990.0, UnitCost(0.0, 0.0, 0.0), 9.0, 0.05),
     )
     val products = items.mapIndexed { i, it -> Product(1_900_000_100L + i * 37, it.offer, it.name) }
+    fun offerOf(i: Int) = items[i].offer
     val costs = HashMap<Long, UnitCost>()
     val fin = ArrayList<FinDay>()
     val orders = ArrayList<OrderDay>()
@@ -115,5 +117,20 @@ fun demoData(today: LocalDate, days: Int = 62): DemoData {
             clusters += ClusterStock(sku, 100L + c, name, avail, transit, (perDay * 0.3).roundToInt(), perDay)
         }
     }
-    return DemoData(products, costs, fin, orders, stocks, expenses, ads, clusters)
+    // Поставки: одна едет, одна на приёмке, одна создана, но не отгружена, одна принята.
+    fun sup(id: Long, state: String, wh: String, cluster: Long, slotDays: Long, vararg items: Pair<Int, Int>) = Supply(
+        supplyId = id, orderId = id, orderNumber = "20000${id}0691", state = state,
+        created = today.minusDays(slotDays + 4).toString() + "T09:00:00Z", updated = today.minusDays(maxOf(0, -slotDays)).toString() + "T10:00:00Z",
+        timeslot = today.plusDays(slotDays).toString() + "T09:00:00Z", dropoff = "Склад продавца, Москва",
+        warehouse = wh, clusterId = cluster, arrival = if (slotDays < 0) today.plusDays(slotDays).toString() else "",
+        bundleId = "b$id", crossdock = id % 2 == 0L,
+        items = items.map { (i, q) -> SupplyItem(products[i].sku, offerOf(i), products[i].name, q) },
+    )
+    val supplies = listOf(
+        sup(101, "IN_TRANSIT", "Хоругвино", 100, 1, 0 to 600, 1 to 800),
+        sup(102, "ACCEPTANCE_AT_STORAGE_WAREHOUSE", "Казань", 102, 0, 4 to 900),
+        sup(103, "READY_TO_SUPPLY", "Екатеринбург", 103, 4, 2 to 400, 3 to 150),
+        sup(104, "COMPLETED", "Санкт-Петербург", 101, -6, 0 to 300, 5 to 200),
+    )
+    return DemoData(products, costs, fin, orders, stocks, expenses, ads, clusters, supplies)
 }

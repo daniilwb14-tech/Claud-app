@@ -23,7 +23,6 @@ import app.marzha.AppViewModel
 import app.marzha.core.CalcInput
 import app.marzha.core.CategoryStat
 import app.marzha.core.SkuReport
-import app.marzha.core.TaxBase
 import app.marzha.core.Verdict
 import app.marzha.core.calcFromSales
 import app.marzha.core.calcUnit
@@ -53,7 +52,7 @@ private fun fill(vm: AppViewModel, c: CalcInput) {
     put("price", c.price); put("purchase", c.purchase); put("marking", c.marking); put("packaging", c.packaging)
     put("inbound", c.inbound); put("commission", c.commission, true); put("logistics", c.logistics)
     put("returnLogistics", c.returnLogistics); put("buyout", c.buyout, true); put("drr", c.drr, true)
-    put("acquiring", c.acquiring, true); put("storage", c.storage); put("ozonPoints", c.ozonPoints, true)
+    put("acquiring", c.acquiring, true); put("storage", c.storage)
     put("taxPct", c.taxPct, true); put("manager", c.manager, true)
     vm.calcFields["stockDays"] = c.stockDays.toString()
 }
@@ -66,7 +65,7 @@ private fun input(vm: AppViewModel): CalcInput {
         price = v("price"), purchase = v("purchase"), marking = v("marking"), packaging = v("packaging"),
         inbound = v("inbound"), commission = p("commission"), logistics = v("logistics"),
         returnLogistics = v("returnLogistics"), buyout = if (vm.calcFields["buyout"].isNullOrBlank()) 0.8 else p("buyout"),
-        drr = p("drr"), acquiring = p("acquiring"), storage = v("storage"), ozonPoints = p("ozonPoints"),
+        drr = p("drr"), acquiring = p("acquiring"), storage = v("storage"), ozonPoints = 0.0,
         taxPct = p("taxPct"), taxBase = vm.settings.taxBase, manager = p("manager"),
         ordersPerDay = v("ordersPerDay"), stockDays = v("stockDays").toInt().takeIf { it > 0 } ?: vm.settings.stockTargetDays,
     )
@@ -78,9 +77,11 @@ fun CalcScreen(vm: AppViewModel) {
     var pickProduct by remember { mutableStateOf(false) }
     var pickCategory by remember { mutableStateOf(false) }
     // Первое открытие: подставляем средние по магазину, чтобы не начинать с нуля.
-    LaunchedEffect(vm.recentReport, vm.profile.id) {
+    // Средние — из продаж по новым правилам Ozon (с 1 декабря 2026), если они уже есть, иначе за 30 дней.
+    val baseReport = vm.calcBaseReport ?: vm.recentReport
+    LaunchedEffect(baseReport, vm.profile.id) {
         if (vm.calcFields.isEmpty()) {
-            val r = vm.recentReport
+            val r = baseReport
             val base = CalcInput(
                 taxPct = vm.settings.taxPct / 100, manager = vm.settings.managerPct / 100,
                 stockDays = vm.settings.stockTargetDays, acquiring = 0.01,
@@ -101,11 +102,14 @@ fun CalcScreen(vm: AppViewModel) {
         item {
             Panel {
                 Text("Подставить цифры", fontWeight = FontWeight.SemiBold)
-                Hint("Комиссию, логистику, выкуп и ДРР можно взять из ваших продаж за 30 дней, а цену и выкуп ниши — из аналитики Ozon.")
+                Hint(
+                    (if (vm.calcBaseReport != null) "Комиссию, логистику, выкуп и ДРР можно взять из ваших продаж с 1 декабря (по новым правилам Ozon, без баллов)"
+                    else "Комиссию, логистику, выкуп и ДРР можно взять из ваших продаж за 30 дней") + ", а цену и выкуп ниши — из аналитики Ozon."
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AssistChip(onClick = {
-                        vm.recentReport?.total?.let { t -> fill(vm, calcFromSales(t, null, vm.settings, input(vm)).copy(price = inp.price, purchase = inp.purchase, marking = inp.marking, packaging = inp.packaging, inbound = inp.inbound)) }
-                    }, label = { Text("Средние по магазину") }, enabled = (vm.recentReport?.total?.netQty ?: 0) > 0)
+                        baseReport?.total?.let { t -> fill(vm, calcFromSales(t, null, vm.settings, input(vm)).copy(price = inp.price, purchase = inp.purchase, marking = inp.marking, packaging = inp.packaging, inbound = inp.inbound)) }
+                    }, label = { Text("Средние по магазину") }, enabled = (baseReport?.total?.netQty ?: 0) > 0)
                     AssistChip(onClick = { pickProduct = true }, label = { Text("Как у моего товара…") }, enabled = vm.recentReport != null)
                     AssistChip(onClick = { pickCategory = true; if (vm.categories.isEmpty()) vm.loadCategories() }, label = { Text("Ниша на Ozon…") })
                     AssistChip(onClick = { vm.calcFields.clear(); vm.calcCategory = null }, label = { Text("Очистить") })
@@ -126,9 +130,8 @@ fun CalcScreen(vm: AppViewModel) {
         }
         item {
             FieldsPanel(
-                vm, "Налог и менеджер", taxFields +
-                    if (vm.settings.taxBase == TaxBase.CUSTOMER_PAID) listOf(Field("ozonPoints", "Баллы и скидки Ozon в цене", "%", true)) else emptyList(),
-                footer = if (vm.settings.taxBase == TaxBase.CUSTOMER_PAID) "Налог считается с оплаты клиента: цена минус баллы Ozon (как в настройках)." else "Налог считается со всей цены (как в настройках).",
+                vm, "Налог и менеджер", taxFields,
+                footer = "Налог считается с цены продажи. С 1 декабря 2026 Ozon не начисляет баллы за скидки, поэтому цена продажи и есть оплата покупателя.",
             )
         }
 
@@ -173,7 +176,7 @@ fun CalcScreen(vm: AppViewModel) {
         }
     }
 
-    if (pickProduct) ProductPicker(vm.recentReport?.lines.orEmpty().filter { it.sku != 0L && it.netQty > 0 }, onDismiss = { pickProduct = false }) { l ->
+    if (pickProduct) ProductPicker(baseReport?.lines.orEmpty().filter { it.sku != 0L && it.netQty > 0 }, onDismiss = { pickProduct = false }) { l ->
         fill(vm, calcFromSales(l, vm.costs[l.sku], vm.settings, input(vm)))
         pickProduct = false
     }

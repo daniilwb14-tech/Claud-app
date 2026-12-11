@@ -218,7 +218,11 @@ private fun KpiGrid(
             Kpi("К выплате от Ozon", rubShort(t.b.payout), "удержано ${pct(if (t.b.revenue > 0) -t.b.ozon / t.b.revenue else 0.0)}", Modifier.weight(1f), onClick = openPayout)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Kpi("Оплатили клиенты", rubShort(t.customerPaid), "баллы Ozon ${rubShort(t.points)}", Modifier.weight(1f), onClick = openPayout)
+            Kpi(
+                "Оплатили клиенты", rubShort(t.customerPaid),
+                if (kotlin.math.abs(t.points) < 0.5) "баллов Ozon нет (с 1.12)" else "баллы Ozon ${rubShort(t.points)}",
+                Modifier.weight(1f), onClick = openPayout,
+            )
             Kpi("Себестоимость", rubShort(-t.b.cogs), "средний чек ${rubUnit(t.avgPrice)}", Modifier.weight(1f), onClick = { openProducts(ProductSort.COGS) })
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

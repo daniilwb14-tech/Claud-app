@@ -64,6 +64,7 @@ fun ProductsScreen(vm: AppViewModel, sort: ProductSort, onSort: (ProductSort) ->
         )
         ChoiceChips(ProductSort.entries.map { it to it.title }, sort, onSort, Modifier.padding(horizontal = 16.dp))
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)) {
+            if (query.isBlank()) item { CostsFilePanel(vm, Modifier.padding(bottom = 8.dp)) }
             if (lines.isNotEmpty() && (query.isNotBlank() || sort == ProductSort.NO_COST)) item {
                 TextButton(onClick = { bulk = true }) { Text("Задать себестоимость всем в списке (${lines.size})") }
             }

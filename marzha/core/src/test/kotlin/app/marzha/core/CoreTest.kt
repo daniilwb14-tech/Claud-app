@@ -175,7 +175,8 @@ class CoreTest {
             """{"items":[{"sku":77,"available_stock_count":6,"transit_stock_count":20,"requested_stock_count":5,
                "return_from_customer_stock_count":4},{"sku":77,"available_stock_count":1}]}"""
         )
-        assertEquals(Stock(77, fbo = 7, inTransit = 25, returning = 4), an[77L])
+        // Заявки на поставку (requested) — ещё не отгружены, в «едет» не входят.
+        assertEquals(Stock(77, fbo = 7, inTransit = 20, returning = 4), an[77L])
     }
 
     @Test
@@ -403,6 +404,60 @@ class CoreTest {
         near(c.buyout, 0.78, 1e-9)
         near(c.gmvGrowth, 0.125, 1e-9)
         near(c.leaderShare, 0.34, 1e-9)
+    }
+
+    @Test
+    fun suppliesParsing() {
+        val orders = parseSupplyOrders(
+            """{"orders":[{"order_id":5,"order_number":"2000074180691","state":"IN_TRANSIT","created_date":"2026-12-01T00:00:00Z",
+              "state_updated_date":"2026-12-05T10:00:00Z","dropoff_warehouse":{"name":"Склад продавца"},
+              "timeslot":{"timeslot":{"from":"2026-12-08T09:00:00Z","to":"2026-12-08T10:00:00Z"}},
+              "supplies":[{"supply_id":51,"bundle_id":"b1","macrolocal_cluster_id":10,"state":"IN_TRANSIT","storage_warehouse":{"name":"Хоругвино","arrival_date":"2026-12-09"}},
+                          {"supply_id":52,"bundle_id":"b2","macrolocal_cluster_id":20,"state":"READY_TO_SUPPLY","storage_warehouse":{"name":"Казань"}}]}]}"""
+        )
+        assertEquals(2, orders.size)
+        assertEquals(SupplyStage.ON_THE_WAY, orders[0].stage)
+        assertEquals(SupplyStage.PLANNED, orders[1].stage)
+        assertEquals("Хоругвино", orders[0].warehouse)
+        val (items, _, more) = parseSupplyBundle("""{"items":[{"sku":1,"offer_id":"A","name":"N","quantity":30},{"sku":2,"quantity":5}],"has_next":false}""")
+        assertTrue(!more)
+        val withItems = listOf(orders[0].copy(items = items), orders[1].copy(items = listOf(SupplyItem(1, "A", "N", 100))))
+        // Едет только отгруженная поставка: созданная, но не отгруженная не считается.
+        assertEquals(mapOf(1L to 30, 2L to 5), inTransitBySku(withItems))
+        assertEquals(30, inTransitBySkuCluster(withItems)[1L to 10L])
+        assertEquals(null, inTransitBySkuCluster(withItems)[1L to 20L])
+        assertEquals(listOf(51L), parseSupplyIds("""{"order_ids":["51"],"last_id":"x"}""").first)
+    }
+
+    @Test
+    fun costsWorkbookRoundTrip() {
+        val products = listOf(Product(1, "Перчатки беж", "Перчатки вязаные"), Product(2, "Носки 5", "Носки"))
+        val costs = mapOf(1L to UnitCost(90.0, 5.5, 16.0, 0.0, listOf(ExtraCost("Бирка", 3.5))))
+        val expenses = listOf(Expense(1, "Ведение кабинета", 20000.0, ExpenseKind.MONTHLY), Expense(2, "Фото", 5000.0, ExpenseKind.ONCE, "2026-12-03"))
+        val bytes = CostsSheet.build(products, costs, expenses, EconSettings(taxPct = 6.0, taxBase = TaxBase.CUSTOMER_PAID, managerPct = 1.0))
+        assertTrue(Xlsx.isXlsx(bytes))
+        val sheets = Xlsx.read(bytes)
+        assertEquals(listOf(CostsSheet.COSTS, CostsSheet.EXPENSES, CostsSheet.SETTINGS), sheets.keys.toList())
+        // Товар без себестоимости тоже в списке — чтобы заполнить шаблон.
+        assertEquals(3, sheets.getValue(CostsSheet.COSTS).size)
+        val back = CostsSheet.parse(bytes, products, EconSettings())
+        assertEquals(costs, back.costs)
+        assertEquals(2, back.expenses!!.size)
+        assertEquals("2026-12-03", back.expenses!![1].date)
+        assertEquals(TaxBase.CUSTOMER_PAID, back.settings!!.taxBase)
+        near(back.settings!!.managerPct, 1.0)
+    }
+
+    @Test
+    fun costsFromCsvByOfferId() {
+        val products = listOf(Product(111, "Перчатки беж"), Product(222, "Носки 5"))
+        val csv = "Артикул;Закупка;КИЗ;Упаковка\nперчатки беж;172,5;5,5;16\nНоски 5;130;;12\nНеизвестный;10;;\n;;;\n"
+        val r = CostsSheet.parse(csv.toByteArray(), products, EconSettings())
+        near(r.costs.getValue(111).purchase, 172.5)
+        near(r.costs.getValue(222).packaging, 12.0)
+        assertEquals(listOf("Неизвестный"), r.unknown)
+        assertEquals(null, r.expenses)
+        assertEquals(listOf(ExtraCost("Бирка", 3.5), ExtraCost("Фулфилмент", 20.0)), CostsSheet.parseExtras("Бирка = 3,5; Фулфилмент=20; пусто"))
     }
 
     @Test

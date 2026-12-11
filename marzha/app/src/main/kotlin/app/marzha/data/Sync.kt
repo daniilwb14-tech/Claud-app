@@ -6,6 +6,8 @@ import app.marzha.core.OzonClient
 import app.marzha.core.PerformanceClient
 import app.marzha.core.Product
 import app.marzha.core.dayChunks
+import app.marzha.core.inTransitBySku
+import app.marzha.core.inTransitBySkuCluster
 import app.marzha.core.describeError
 import java.time.LocalDate
 
@@ -48,12 +50,23 @@ class Sync(private val db: Db, private val store: Store) {
         val products = api.products()
         if (products.isNotEmpty()) dao.putProducts(products.map { it.toE() })
 
-        progress("Остатки…")
+        progress("Остатки и поставки…")
         try {
             val res = api.stocks()
-            val (stocks, offers) = res.stocks to res.offers
+            // Поставки: что реально едет. Если Ozon их не отдал — остаёмся на аналитике остатков.
+            val supplies = try {
+                api.supplies(today)
+            } catch (e: Exception) {
+                if (e is ApiException && e.code == 401) throw e
+                warnings += "Поставки не загрузились (${describeError(e)}). «Едет на склад» взято из аналитики остатков."
+                null
+            }
+            val bySku = supplies?.let { inTransitBySku(it) }
+            val byCluster = supplies?.let { inTransitBySkuCluster(it) }
+            val stocks = if (bySku == null) res.stocks else res.stocks.map { it.copy(inTransit = bySku[it.sku] ?: 0) }
             // Строки по складам одного кластера сводим заранее: ключ таблицы — товар и кластер.
             val clusters = res.clusters.groupBy { it.sku to it.clusterId }.map { (_, l) -> l.reduce { a, b -> a + b } }
+                .map { c -> if (byCluster == null) c else c.copy(transit = byCluster[c.sku to c.clusterId] ?: 0) }
             db.withTransaction {
                 dao.deleteStocks()
                 dao.putStocks(stocks.map { it.toE() })
@@ -62,9 +75,19 @@ class Sync(private val db: Db, private val store: Store) {
                     dao.deleteClusterStocks()
                     dao.putClusterStocks(clusters.map { it.toE() })
                 }
+                if (supplies != null) {
+                    dao.deleteSupplies()
+                    dao.deleteSupplyItems()
+                    dao.putSupplies(supplies.map { it.toE() })
+                    dao.putSupplyItems(
+                        supplies.flatMap { s ->
+                            s.items.groupBy { it.sku }.map { (sku, l) -> SupplyItemE(s.supplyId, sku, l.first().offerId, l.first().name, l.sumOf { it.qty }) }
+                        }
+                    )
+                }
             }
             // Товары, которых нет в списке карточек (например, архивные), но есть на остатках.
-            dao.addProducts(offers.map { (sku, offer) -> Product(sku, offer, offer).toE() })
+            dao.addProducts(res.offers.map { (sku, offer) -> Product(sku, offer, offer).toE() })
         } catch (e: ApiException) {
             if (e.code == 401 || e.code == 403) throw e
             warnings += "Остатки не обновились: " + describeError(e)

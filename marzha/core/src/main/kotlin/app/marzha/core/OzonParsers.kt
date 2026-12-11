@@ -420,7 +420,8 @@ fun parseAnalyticsStocks(text: String): Map<Long, Stock> {
         val old = map[sku] ?: Stock(sku)
         map[sku] = old.copy(
             fbo = old.fbo + i.int("available_stock_count") + i.int("other_stock_count"),
-            inTransit = old.inTransit + i.int("transit_stock_count") + i.int("requested_stock_count"),
+            // Только поставки в пути. Заявки, которые ещё не отгрузили (requested_stock_count), сюда не входят.
+            inTransit = old.inTransit + i.int("transit_stock_count"),
             returning = old.returning + i.int("return_from_customer_stock_count"),
         )
     }
@@ -432,13 +433,14 @@ fun parseClusterStocks(text: String): List<ClusterStock> =
     parseJson(text).arr("items").mapNotNull { i ->
         val sku = i.long("sku")
         if (sku == 0L) return@mapNotNull null
-        val id = i.long("cluster_id").takeIf { it != 0L } ?: i.long("macrolocal_cluster_id")
+        // Кластер размещения: тот же номер, что у поставок, — так их можно сопоставить.
+        val id = i.long("macrolocal_cluster_id").takeIf { it != 0L } ?: i.long("cluster_id")
         ClusterStock(
             sku = sku,
             clusterId = id,
             cluster = i.str("cluster_name").ifEmpty { i.str("warehouse_name").ifEmpty { "Кластер $id" } },
             available = i.int("available_stock_count") + i.int("other_stock_count"),
-            transit = i.int("transit_stock_count") + i.int("requested_stock_count"),
+            transit = i.int("transit_stock_count"),
             returning = i.int("return_from_customer_stock_count"),
             perDay = i.num("ads_cluster"),
         )
