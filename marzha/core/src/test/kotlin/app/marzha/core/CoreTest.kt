@@ -369,8 +369,19 @@ class CoreTest {
         assertEquals(240, r.firstBatchUnits)
         assertEquals(Verdict.OK, r.verdict)
         assertEquals(Verdict.LOSS, calcUnit(i.copy(price = 500.0)).verdict)
-        // Налог с оплаты клиента: база меньше на долю баллов.
-        near(calcUnit(i.copy(taxBase = TaxBase.CUSTOMER_PAID, ozonPoints = 0.5)).tax, -30.0)
+        // Правила с 1 декабря 2026: скидка Ozon 20% меньше тарифа 30% — комиссия 10%, на руки столько же, сколько без скидки.
+        val d = calcUnit(i.copy(ozonDiscount = 0.20))
+        near(d.price, 800.0)
+        near(d.commission, -100.0)
+        near(d.price + d.commission, 1000.0 - 300.0)
+        assertTrue(!d.discountOverCommission)
+        // Скидка 50% больше тарифа 30%: комиссия упирается в 1% от тарифной (3 ₽), разницу Ozon не доплачивает.
+        val big = calcUnit(i.copy(ozonDiscount = 0.50))
+        near(big.commission, -3.0)
+        near(big.price + big.commission, 497.0)
+        assertTrue(big.discountOverCommission)
+        // Налог — с того, что заплатил покупатель.
+        near(d.tax, -48.0)
     }
 
     @Test
@@ -387,7 +398,7 @@ class CoreTest {
         near(c.returnLogistics, 50.0)
         near(c.buyout, 100.0 / 120.0, 1e-9)
         near(c.drr, 0.05, 1e-9)
-        near(c.ozonPoints, 0.6, 1e-9)
+        near(c.ozonDiscount, 0.0)
         near(c.purchase, 100.0)
         near(c.taxPct, 0.06, 1e-9)
     }

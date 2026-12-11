@@ -7,14 +7,19 @@ import kotlin.math.max
  * Все суммы — на одну штуку.
  */
 data class CalcInput(
-    /** Цена продажи на Ozon (ваша цена до скидок за счёт Ozon), ₽. */
+    /** Ваша цена на Ozon — предельная цена товара (ПЦТ) в личном кабинете, ₽. */
     val price: Double = 0.0,
+    /**
+     * Дополнительная скидка Ozon покупателю — доля от вашей цены. Покупатель платит цена × (1 − скидка).
+     * С 1 декабря 2026 эта скидка вычитается из комиссии, но комиссия не опускается ниже 1% от тарифной.
+     */
+    val ozonDiscount: Double = 0.0,
     val purchase: Double = 0.0,
     val marking: Double = 0.0,
     val packaging: Double = 0.0,
     /** Доставка до склада Ozon и прочее на штуку, ₽. */
     val inbound: Double = 0.0,
-    /** Комиссия Ozon от цены. */
+    /** Комиссия Ozon по тарифу (ПП) от вашей цены. */
     val commission: Double = 0.0,
     /** Логистика до покупателя за доставленную штуку, ₽. */
     val logistics: Double = 0.0,
@@ -42,7 +47,12 @@ data class CalcInput(
 
 /** Экономика одной проданной штуки. Расходы — отрицательные. */
 data class CalcResult(
+    /** Ваша цена (ПЦТ). */
+    val listPrice: Double,
+    /** Оплатит покупатель — это и есть выручка в начислениях Ozon с 1 декабря 2026. */
     val price: Double,
+    /** Скидка Ozon больше тарифной комиссии: часть скидки теперь ложится на продавца. */
+    val discountOverCommission: Boolean,
     val commission: Double,
     val logistics: Double,
     /** Логистика туда и обратно за невыкупы, приходящаяся на одну выкупленную штуку. */
@@ -89,38 +99,65 @@ enum class Verdict(val title: String, val text: String) {
 }
 
 /**
- * Юнит-экономика проданной штуки.
+ * Юнит-экономика проданной штуки по правилам Ozon с 1 декабря 2026.
+ *
+ * Покупатель платит цена × (1 − скидка Ozon) — это выручка. Комиссия Ozon по формуле из уведомления:
+ * максимум из ПЦТ × ПП × 1% и ПЦТ × (ПП − Кп), где Кп — доля скидки. Пока скидка не больше тарифной комиссии,
+ * вы получаете цена × (1 − ПП), как без скидки; если больше — комиссия упирается в 1% от тарифной, и разницу
+ * Ozon больше не доплачивает (раньше доплачивал баллами).
  *
  * Из каждого заказа выкупается доля [CalcInput.buyout]. Невыкупленный заказ стоит логистику туда и обратно,
  * товар возвращается на склад. Реклама платится со всех заказов, поэтому на выкупленную штуку приходится
  * ДРР × цена ÷ выкуп.
  */
 fun calcUnit(i: CalcInput): CalcResult {
-    val p = i.price
+    fun profitAt(listPrice: Double, drr: Double): Double = unit(i.copy(price = listPrice, drr = drr)).profit
+    val r = unit(i)
+    // Безубыточная цена: прибыль растёт с ценой, ищем ноль делением пополам.
+    val breakEven = run {
+        var lo = 0.0
+        var hi = maxOf(1000.0, i.price * 4, i.cogs * 20)
+        if (profitAt(hi, i.drr) <= 0) null else {
+            repeat(80) {
+                val mid = (lo + hi) / 2
+                if (profitAt(mid, i.drr) > 0) hi = mid else lo = mid
+            }
+            hi
+        }
+    }
     val b = i.buyout.coerceIn(0.05, 1.0)
-    val baseShare = if (i.taxBase == TaxBase.CUSTOMER_PAID) (1 - i.ozonPoints).coerceIn(0.0, 1.0) else 1.0
+    val adsFree = r.profit - r.ads
+    return r.copy(
+        breakEvenPrice = breakEven,
+        maxDrr = if (i.price > 0) max(0.0, adsFree * b / i.price) else 0.0,
+    )
+}
+
+private fun unit(i: CalcInput): CalcResult {
+    val list = i.price
+    val disc = i.ozonDiscount.coerceIn(0.0, 0.99)
+    val paid = list * (1 - disc)
+    val b = i.buyout.coerceIn(0.05, 1.0)
+    val commission = max(list * i.commission * 0.01, list * (i.commission - disc))
     val nonBuyout = -(1 - b) / b * (i.logistics + i.returnLogistics)
-
-    // Прибыль линейна по цене: прибыль = цена × k − постоянные расходы на штуку.
-    val k = 1 - i.commission - i.drr / b - i.acquiring - i.taxPct * baseShare - i.manager
-    val fixed = i.logistics + (1 - b) / b * (i.logistics + i.returnLogistics) + i.storage + i.cogs
-    val adsFree = p * (1 - i.commission - i.acquiring - i.taxPct * baseShare - i.manager) - fixed
-
     val sold = i.ordersPerDay * b * 30
-    val batch = (i.ordersPerDay * b * i.stockDays).let { kotlin.math.ceil(it).toInt() }
+    val batch = kotlin.math.ceil(i.ordersPerDay * b * i.stockDays).toInt()
     return CalcResult(
-        price = p,
-        commission = -i.commission * p,
+        listPrice = list,
+        price = paid,
+        discountOverCommission = disc > i.commission + 1e-9 && list > 0,
+        commission = -commission,
         logistics = -i.logistics,
         nonBuyout = nonBuyout,
-        ads = -i.drr * p / b,
-        acquiring = -i.acquiring * p,
+        ads = -i.drr * list / b,
+        acquiring = -i.acquiring * paid,
         storage = -i.storage,
-        tax = -i.taxPct * p * baseShare,
-        manager = -i.manager * p,
+        // Доход для налога — то, что заплатил покупатель: баллов, которые раньше его увеличивали, больше нет.
+        tax = -i.taxPct * paid,
+        manager = -i.manager * paid,
         cogs = -i.cogs,
-        breakEvenPrice = if (k > 0.001) fixed / k else null,
-        maxDrr = if (p > 0) max(0.0, adsFree * b / p) else 0.0,
+        breakEvenPrice = null,
+        maxDrr = 0.0,
         soldPerMonth = sold,
         firstBatch = batch * i.cogs,
         firstBatchUnits = batch,
@@ -149,7 +186,9 @@ fun calcFromSales(l: SkuReport, cost: UnitCost?, settings: EconSettings, base: C
         drr = if (l.drr > 0) l.drr else base.drr,
         acquiring = if (rev > 0) -b.acquiring / rev else base.acquiring,
         storage = if (l.netQty > 0) -b.storage / n else base.storage,
-        ozonPoints = if (rev > 0) (l.points / rev).coerceIn(0.0, 0.95) else base.ozonPoints,
+        // По фактическим продажам комиссия уже за вычетом скидки, поэтому скидку отдельно не задаём.
+        ozonDiscount = 0.0,
+        ozonPoints = 0.0,
         taxPct = settings.taxPct / 100,
         taxBase = settings.taxBase,
         manager = settings.managerPct / 100,

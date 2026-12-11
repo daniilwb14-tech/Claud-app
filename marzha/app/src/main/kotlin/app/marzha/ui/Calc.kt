@@ -30,13 +30,13 @@ import app.marzha.core.calcUnit
 /** Поле калькулятора: ключ, подпись, единица и хранится ли оно процентом. */
 private class Field(val key: String, val label: String, val unit: String, val pct: Boolean = false)
 
-private val priceFields = listOf(Field("price", "Цена продажи на Ozon", "₽"))
+private val priceFields = listOf(Field("price", "Ваша цена на Ozon", "₽"), Field("ozonDiscount", "Скидка Ozon покупателю", "%", true))
 private val costFields = listOf(
     Field("purchase", "Закупка", "₽"), Field("marking", "Маркировка (КИЗ)", "₽"),
     Field("packaging", "Упаковка", "₽"), Field("inbound", "Доставка до склада и прочее", "₽"),
 )
 private val ozonFields = listOf(
-    Field("commission", "Комиссия Ozon", "%", true), Field("logistics", "Логистика до покупателя", "₽"),
+    Field("commission", "Комиссия по тарифу", "%", true), Field("logistics", "Логистика до покупателя", "₽"),
     Field("returnLogistics", "Обратная логистика за невыкуп", "₽"), Field("buyout", "Процент выкупа", "%", true),
     Field("drr", "ДРР от заказов", "%", true), Field("acquiring", "Эквайринг", "%", true),
     Field("storage", "Хранение на штуку", "₽"),
@@ -49,7 +49,7 @@ private fun fill(vm: AppViewModel, c: CalcInput) {
     fun put(k: String, v: Double, pct: Boolean = false) {
         vm.calcFields[k] = fieldNum(if (pct) Math.round(v * 1000) / 10.0 else Math.round(v * 100) / 100.0)
     }
-    put("price", c.price); put("purchase", c.purchase); put("marking", c.marking); put("packaging", c.packaging)
+    put("price", c.price); put("ozonDiscount", c.ozonDiscount, true); put("purchase", c.purchase); put("marking", c.marking); put("packaging", c.packaging)
     put("inbound", c.inbound); put("commission", c.commission, true); put("logistics", c.logistics)
     put("returnLogistics", c.returnLogistics); put("buyout", c.buyout, true); put("drr", c.drr, true)
     put("acquiring", c.acquiring, true); put("storage", c.storage)
@@ -62,7 +62,7 @@ private fun input(vm: AppViewModel): CalcInput {
     fun v(k: String) = parseNum(vm.calcFields[k].orEmpty())
     fun p(k: String) = v(k) / 100
     return CalcInput(
-        price = v("price"), purchase = v("purchase"), marking = v("marking"), packaging = v("packaging"),
+        price = v("price"), ozonDiscount = p("ozonDiscount"), purchase = v("purchase"), marking = v("marking"), packaging = v("packaging"),
         inbound = v("inbound"), commission = p("commission"), logistics = v("logistics"),
         returnLogistics = v("returnLogistics"), buyout = if (vm.calcFields["buyout"].isNullOrBlank()) 0.8 else p("buyout"),
         drr = p("drr"), acquiring = p("acquiring"), storage = v("storage"), ozonPoints = 0.0,
@@ -120,7 +120,22 @@ fun CalcScreen(vm: AppViewModel) {
 
         item { VerdictCard(res.verdict, res.profit, res.margin) }
 
-        item { FieldsPanel(vm, "Цена", priceFields) }
+        item {
+            FieldsPanel(
+                vm, "Цена", priceFields,
+                footer = "Скидка Ozon — дополнительная скидка за счёт Ozon. С 1 декабря 2026 она вычитается из комиссии: пока скидка не больше " +
+                    "комиссии по тарифу, вы получаете столько же, сколько без неё. Если цифры взяты из ваших продаж, комиссия уже за вычетом скидки — оставьте скидку 0.",
+            )
+        }
+        if (res.discountOverCommission) item {
+            Panel {
+                Text("Скидка Ozon больше комиссии", fontWeight = FontWeight.SemiBold, color = warnColor)
+                Hint(
+                    "Покупатель платит ${rubUnit(res.price)}, а комиссия Ozon упирается в минимум — 1% от тарифной (${rubUnit(-res.commission)}). " +
+                        "До 1 декабря разницу доплачивали баллами, теперь — нет: при такой скидке вы получаете меньше, чем без неё."
+                )
+            }
+        }
         item { FieldsPanel(vm, "Себестоимость 1 шт", costFields, footer = "Итого себестоимость: ${rubUnit(inp.cogs)}") }
         item {
             FieldsPanel(
@@ -140,7 +155,8 @@ fun CalcScreen(vm: AppViewModel) {
                 Text("Экономика одной продажи", fontWeight = FontWeight.SemiBold)
                 Hint("На одну выкупленную штуку, с учётом невыкупов и рекламы со всех заказов.")
                 Spacer(Modifier.height(4.dp))
-                Line("Цена продажи", rubUnit(res.price), bold = true)
+                if (res.listPrice != res.price) Line("Ваша цена", rubUnit(res.listPrice), sub = "скидка Ozon ${rubUnit(res.listPrice - res.price)}")
+                Line("Оплатит покупатель", rubUnit(res.price), bold = true, sub = "это выручка в начислениях Ozon")
                 for ((label, v) in listOf(
                     "Комиссия Ozon" to res.commission, "Логистика" to res.logistics, "Невыкупы (туда и обратно)" to res.nonBuyout,
                     "Реклама" to res.ads, "Эквайринг" to res.acquiring, "Хранение" to res.storage, "Налог" to res.tax,
@@ -153,7 +169,7 @@ fun CalcScreen(vm: AppViewModel) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Kpi("Безубыточная цена", res.breakEvenPrice?.let(::rubUnit) ?: "—", "ниже — продажа в минус", Modifier.weight(1f))
+                    Kpi("Безубыточная цена", res.breakEvenPrice?.let(::rubUnit) ?: "—", "ваша цена, ниже — в минус", Modifier.weight(1f))
                     Kpi("Предельный ДРР", pct(res.maxDrr), "выше — реклама съест прибыль", Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -168,7 +184,9 @@ fun CalcScreen(vm: AppViewModel) {
         item { FieldsPanel(vm, "План продаж", planFields, footer = "Для прогноза прибыли за месяц и суммы на первую закупку.") }
         item {
             Hint(
-                "Как считается: на каждую выкупленную штуку приходится (1 − выкуп) ÷ выкуп невыкупленных — за каждую платится логистика туда и обратно. " +
+                "Как считается (правила Ozon с 1 декабря 2026): покупатель платит ваша цена × (1 − скидка Ozon) — это выручка. " +
+                    "Комиссия = максимум из «цена × комиссия по тарифу × 1%» и «цена × (комиссия по тарифу − скидка)». " +
+                    "На каждую выкупленную штуку приходится (1 − выкуп) ÷ выкуп невыкупленных — за каждую платится логистика туда и обратно. " +
                     "Реклама платится со всех заказов, поэтому на выкупленную штуку — ДРР × цена ÷ выкуп. " +
                     "Прибыль = цена − комиссия − логистика − невыкупы − реклама − эквайринг − хранение − налог − менеджер − себестоимость.",
                 Modifier.padding(horizontal = 4.dp),
