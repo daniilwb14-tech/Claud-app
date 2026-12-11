@@ -10,8 +10,9 @@ data class CalcInput(
     /** Ваша цена на Ozon — предельная цена товара (ПЦТ) в личном кабинете, ₽. */
     val price: Double = 0.0,
     /**
-     * Дополнительная скидка Ozon покупателю — доля от вашей цены. Покупатель платит цена × (1 − скидка).
-     * С 1 декабря 2026 эта скидка вычитается из комиссии, но комиссия не опускается ниже 1% от тарифной.
+     * Дополнительная скидка Ozon покупателю — доля от вашей цены. Покупатель платит цена × (1 − скидка),
+     * а Ozon возмещает скидку: уменьшает комиссию, а сверх неё доплачивает «Пересчётом стоимости услуг».
+     * На ваш доход не влияет, только на налог с оплаты покупателя и на эквайринг.
      */
     val ozonDiscount: Double = 0.0,
     val purchase: Double = 0.0,
@@ -47,12 +48,14 @@ data class CalcInput(
 
 /** Экономика одной проданной штуки. Расходы — отрицательные. */
 data class CalcResult(
-    /** Ваша цена (ПЦТ). */
+    /** Ваша цена (ПЦТ) — выручка, как в отчётах приложения. */
     val listPrice: Double,
-    /** Оплатит покупатель — это и есть выручка в начислениях Ozon с 1 декабря 2026. */
+    /** Выручка по вашей цене (равна [listPrice]). */
     val price: Double,
-    /** Скидка Ozon больше тарифной комиссии: часть скидки теперь ложится на продавца. */
-    val discountOverCommission: Boolean,
+    /** Оплатит покупатель — «Сумма реализации» в начислениях Ozon. */
+    val paid: Double,
+    /** Сколько Ozon вернёт «Пересчётом стоимости услуг», когда его скидка больше комиссии по тарифу. */
+    val recalc: Double,
     val commission: Double,
     val logistics: Double,
     /** Логистика туда и обратно за невыкупы, приходящаяся на одну выкупленную штуку. */
@@ -101,10 +104,11 @@ enum class Verdict(val title: String, val text: String) {
 /**
  * Юнит-экономика проданной штуки по правилам Ozon с 1 декабря 2026.
  *
- * Покупатель платит цена × (1 − скидка Ozon) — это выручка. Комиссия Ozon по формуле из уведомления:
- * максимум из ПЦТ × ПП × 1% и ПЦТ × (ПП − Кп), где Кп — доля скидки. Пока скидка не больше тарифной комиссии,
- * вы получаете цена × (1 − ПП), как без скидки; если больше — комиссия упирается в 1% от тарифной, и разницу
- * Ozon больше не доплачивает (раньше доплачивал баллами).
+ * Покупатель платит цена × (1 − скидка Ozon). Ozon берёт комиссию по формуле «максимум из ПЦТ × ПП × 1% и
+ * ПЦТ × (ПП − доля скидки)», а если скидка больше комиссии — доплачивает излишек «Пересчётом стоимости услуг».
+ * В итоге на руки всегда цена × (1 − ПП), как раньше с баллами: проверено на 13 тыс. продаж за декабрь.
+ * Поэтому здесь выручка — ваша цена, комиссия — по тарифу, а скидка влияет только на налог с оплаты покупателя
+ * и на эквайринг.
  *
  * Из каждого заказа выкупается доля [CalcInput.buyout]. Невыкупленный заказ стоит логистику туда и обратно,
  * товар возвращается на склад. Реклама платится со всех заказов, поэтому на выкупленную штуку приходится
@@ -138,23 +142,25 @@ private fun unit(i: CalcInput): CalcResult {
     val disc = i.ozonDiscount.coerceIn(0.0, 0.99)
     val paid = list * (1 - disc)
     val b = i.buyout.coerceIn(0.05, 1.0)
-    val commission = max(list * i.commission * 0.01, list * (i.commission - disc))
-    val nonBuyout = -(1 - b) / b * (i.logistics + i.returnLogistics)
+    val actualCommission = max(list * i.commission * 0.01, list * (i.commission - disc))
+    // Возмещение: чтобы на руки вышло цена × (1 − ПП).
+    val recalc = max(0.0, list * (1 - i.commission) - (paid - actualCommission))
     val sold = i.ordersPerDay * b * 30
     val batch = kotlin.math.ceil(i.ordersPerDay * b * i.stockDays).toInt()
+    val taxBase = if (i.taxBase == TaxBase.CUSTOMER_PAID) paid else list
     return CalcResult(
         listPrice = list,
-        price = paid,
-        discountOverCommission = disc > i.commission + 1e-9 && list > 0,
-        commission = -commission,
+        price = list,
+        paid = paid,
+        recalc = recalc,
+        commission = -i.commission * list,
         logistics = -i.logistics,
-        nonBuyout = nonBuyout,
+        nonBuyout = -(1 - b) / b * (i.logistics + i.returnLogistics),
         ads = -i.drr * list / b,
         acquiring = -i.acquiring * paid,
         storage = -i.storage,
-        // Доход для налога — то, что заплатил покупатель: баллов, которые раньше его увеличивали, больше нет.
-        tax = -i.taxPct * paid,
-        manager = -i.manager * paid,
+        tax = -i.taxPct * taxBase,
+        manager = -i.manager * list,
         cogs = -i.cogs,
         breakEvenPrice = null,
         maxDrr = 0.0,

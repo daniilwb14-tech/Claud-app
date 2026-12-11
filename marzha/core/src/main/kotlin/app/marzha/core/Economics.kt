@@ -20,6 +20,8 @@ data class Breakdown(
     val acquiring: Double = 0.0,
     val crossdock: Double = 0.0,
     val otherOzon: Double = 0.0,
+    /** Скидки Ozon и их пересчёт (с 1 декабря 2026). */
+    val discountAdj: Double = 0.0,
     val purchase: Double = 0.0,
     val marking: Double = 0.0,
     val packaging: Double = 0.0,
@@ -30,7 +32,7 @@ data class Breakdown(
 ) {
     /** Все удержания Ozon. */
     val ozon: Double
-        get() = commission + logistics + returnLogistics + ads + storage + acquiring + crossdock + otherOzon
+        get() = commission + logistics + returnLogistics + ads + storage + acquiring + crossdock + otherOzon + discountAdj
 
     /** Себестоимость проданного товара. */
     val cogs: Double get() = purchase + marking + packaging + otherCost
@@ -43,13 +45,13 @@ data class Breakdown(
     operator fun plus(o: Breakdown) = Breakdown(
         revenue + o.revenue, commission + o.commission, logistics + o.logistics,
         returnLogistics + o.returnLogistics, ads + o.ads, storage + o.storage, acquiring + o.acquiring,
-        crossdock + o.crossdock, otherOzon + o.otherOzon, purchase + o.purchase, marking + o.marking,
+        crossdock + o.crossdock, otherOzon + o.otherOzon, discountAdj + o.discountAdj, purchase + o.purchase, marking + o.marking,
         packaging + o.packaging, otherCost + o.otherCost, tax + o.tax, manager + o.manager, fixed + o.fixed,
     )
 
     operator fun times(k: Double) = Breakdown(
         revenue * k, commission * k, logistics * k, returnLogistics * k, ads * k, storage * k, acquiring * k,
-        crossdock * k, otherOzon * k, purchase * k, marking * k, packaging * k, otherCost * k, tax * k,
+        crossdock * k, otherOzon * k, discountAdj * k, purchase * k, marking * k, packaging * k, otherCost * k, tax * k,
         manager * k, fixed * k,
     )
 }
@@ -148,6 +150,7 @@ data class Report(
 private fun FinDay.toBreakdown() = Breakdown(
     revenue = revenue, commission = commission, logistics = logistics, returnLogistics = returnLogistics,
     ads = ads, storage = storage, acquiring = acquiring, crossdock = crossdock, otherOzon = other,
+    discountAdj = discountAdj,
 )
 
 /** Сумма своих расходов, приходящаяся на день [date]. */
@@ -376,7 +379,7 @@ fun campaigns(ads: List<AdDay>, from: LocalDate, to: LocalDate): List<CampaignLi
 fun reportCsv(r: Report): String {
     fun n(v: Double) = String.format(java.util.Locale.US, "%.2f", v).replace('.', ',')
     val sb = StringBuilder()
-    sb.append("Артикул;Название;SKU;Заказано, шт;Выкуплено, шт;Возвраты, шт;Выкуплено, ₽;Оплатили клиенты, ₽;Комиссия Ozon;Логистика;Обратная логистика;Реклама;Хранение;Эквайринг;Кросс-докинг;Прочие удержания;Закупка;Маркировка;Упаковка;Прочая себестоимость;Налог;Менеджер;Постоянные расходы;ЧИСТАЯ ПРИБЫЛЬ;Маржа, %;Прибыль на 1 шт\n")
+    sb.append("Артикул;Название;SKU;Заказано, шт;Выкуплено, шт;Возвраты, шт;Выкуплено, ₽;Оплатили клиенты, ₽;Комиссия Ozon;Логистика;Обратная логистика;Реклама;Хранение;Эквайринг;Кросс-докинг;Прочие удержания;Скидки Ozon и пересчёт;Закупка;Маркировка;Упаковка;Прочая себестоимость;Налог;Менеджер;Постоянные расходы;ЧИСТАЯ ПРИБЫЛЬ;Маржа, %;Прибыль на 1 шт\n")
     for (l in r.lines + r.total) {
         val b = l.b
         sb.append(
@@ -384,7 +387,7 @@ fun reportCsv(r: Report): String {
                 l.product.offerId, l.product.name.replace(';', ','), if (l.sku == 0L) "" else l.sku.toString(),
                 l.orderedQty.toString(), l.soldQty.toString(), l.returnQty.toString(),
                 n(b.revenue), n(l.customerPaid), n(b.commission), n(b.logistics), n(b.returnLogistics), n(b.ads),
-                n(b.storage), n(b.acquiring), n(b.crossdock), n(b.otherOzon), n(b.purchase), n(b.marking),
+                n(b.storage), n(b.acquiring), n(b.crossdock), n(b.otherOzon), n(b.discountAdj), n(b.purchase), n(b.marking),
                 n(b.packaging), n(b.otherCost), n(b.tax), n(b.manager), n(b.fixed), n(b.profit),
                 n(l.margin * 100), n(l.profitPerUnit),
             ).joinToString(";")

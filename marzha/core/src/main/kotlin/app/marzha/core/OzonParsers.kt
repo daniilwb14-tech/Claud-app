@@ -74,6 +74,12 @@ enum class FeeClass(val title: String) {
     LOGISTICS("Логистика"),
     OTHER("Прочие начисления"),
 
+    /**
+     * С 1 декабря 2026: разница между вашей ценой и оплатой покупателя, фактическая комиссия и «Пересчёт стоимости
+     * услуг». В сумме около нуля — Ozon возмещает скидку, и вы получаете цену × (1 − тариф), как раньше с баллами.
+     */
+    DISCOUNT_ADJ("Скидки Ozon и пересчёт"),
+
     /** Перевод денег продавцу — это не расход, в прибыль не входит. */
     TRANSFER("Выплаты на счёт — не расход"),
 }
@@ -83,6 +89,8 @@ fun classifyFee(name: String): FeeClass {
     val n = name.lowercase()
     fun has(vararg keys: String) = keys.any { n.contains(it) }
     return when {
+        // «Пересчёт стоимости услуг» — возмещение скидок Ozon по правилам с 1 декабря 2026.
+        has("пересчёт", "пересчет") -> FeeClass.DISCOUNT_ADJ
         // Перевод заработанного на счёт продавца — не расход. Но «Досрочная выплата» и подобное — это плата Ozon
         // за услугу, то есть расход: такие названия сюда не попадают.
         (has("выплат", "перечислен", "перевод") && has("продавц", "счёт", "счет", "расчётн", "расчетн") &&
@@ -128,6 +136,9 @@ class FeeTypes(private val byId: Map<Int, FeeClass> = emptyMap(), val names: Map
 
 // ───────────────────────── Начисления за день ─────────────────────────
 
+/** С этого дня Ozon считает без баллов за скидки: скидку возмещает «Пересчётом стоимости услуг». */
+const val NEW_RULES_DATE = "2026-12-01"
+
 /** Сумма за день по одному виду начисления — для экрана проверки данных. */
 data class TypeTotal(val name: String, val cls: FeeClass, val amount: Double, val count: Int = 1) {
     operator fun plus(o: TypeTotal) = copy(amount = amount + o.amount, count = count + o.count)
@@ -171,6 +182,7 @@ private fun feeRow(date: String, sku: Long, cls: FeeClass, amount: Double): FinD
         FeeClass.STORAGE -> base.copy(storage = amount)
         FeeClass.RETURN_LOGISTICS -> base.copy(returnLogistics = amount)
         FeeClass.LOGISTICS -> base.copy(logistics = amount)
+        FeeClass.DISCOUNT_ADJ -> base.copy(discountAdj = amount)
         FeeClass.OTHER, FeeClass.SALES, FeeClass.COMMISSION -> base.copy(other = amount)
         FeeClass.TRANSFER -> base
     }
@@ -200,7 +212,11 @@ fun parseAccruals(text: String, types: FeeTypes, fallbackDate: String): FinPage 
         // Начисления по отправлению: продажа или возврат и услуги доставки.
         val products = a.obj("posting").arr("products")
         if (products.isNotEmpty()) {
-            class P(val sku: Long, val qty: Int, val sale: Double, val comm: Double, val bonus: Double, val deliv: Double)
+            class P(
+                val sku: Long, val qty: Int, val sale: Double, val comm: Double, val bonus: Double, val deliv: Double,
+                /** Цена продавца за штуку (ПЦТ) и комиссия по прайс-листу — для приведения к прежнему виду. */
+                val listPrice: Double, val tariffComm: Double,
+            )
 
             val ps = ArrayList<P>()
             for (p in products) {
@@ -233,6 +249,7 @@ fun parseAccruals(text: String, types: FeeTypes, fallbackDate: String): FinPage 
                     sku, p.int("quantity").coerceAtLeast(1),
                     c.money("sale_amount"), c.money("commission"),
                     c.money("bonus") + c.money("coinvestment"), deliv,
+                    c.money("seller_price"), c.money("sale_commission"),
                 )
             }
             val sale = ps.sumOf { it.sale }
@@ -265,15 +282,26 @@ fun parseAccruals(text: String, types: FeeTypes, fallbackDate: String): FinPage 
                 // Покупатель заплатил выручку за вычетом баллов и соинвестирования Ozon.
                 val paid = if (bonusOnTop) sale1 else sale1 - if (sale1 >= 0) abs(bonus1) else -abs(bonus1)
                 val commission = commSign * p.comm
+                // С 1 декабря 2026 Ozon пишет в выручку только оплату покупателя, а скидку возмещает «Пересчётом».
+                // Чтобы декабрь сравнивался с ноябрём, выручку берём по вашей цене, комиссию — по тарифу,
+                // а разницу (скидка, фактическая комиссия) — отдельной статьёй. Итог от этого не меняется.
+                val sign = if (revenue < 0) -1.0 else 1.0
+                val listed = p.listPrice * p.qty
+                val tariff = abs(p.tariffComm)
+                val newRules = date >= NEW_RULES_DATE && listed > 0 && tariff > 0 && tariff < listed
+                val revOut = if (newRules) sign * listed else revenue
+                val commOut = if (newRules) -sign * tariff else commission
+                val adj = (revenue + commission) - (revOut + commOut)
                 acc.add(
                     FinDay(
                         date = date, sku = p.sku,
-                        soldQty = if (revenue > 0) p.qty else 0,
-                        returnQty = if (revenue < 0) p.qty else 0,
-                        sales = if (revenue > 0) revenue else 0.0,
-                        returns = if (revenue < 0) revenue else 0.0,
+                        soldQty = if (revOut > 0) p.qty else 0,
+                        returnQty = if (revOut < 0) p.qty else 0,
+                        sales = if (revOut > 0) revOut else 0.0,
+                        returns = if (revOut < 0) revOut else 0.0,
                         customerPaid = paid,
-                        commission = commission,
+                        commission = commOut,
+                        discountAdj = adj,
                     )
                 )
                 parsed += revenue + commission + p.deliv

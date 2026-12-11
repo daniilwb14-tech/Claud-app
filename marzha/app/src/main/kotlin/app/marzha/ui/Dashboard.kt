@@ -74,6 +74,7 @@ fun costRows(b: Breakdown): List<Pair<String, Double>> = listOf(
     "Эквайринг" to b.acquiring,
     "Кросс-докинг" to b.crossdock,
     "Прочие начисления Ozon" to b.otherOzon,
+    "Скидки Ozon и пересчёт" to b.discountAdj,
     "Закупка товара" to b.purchase,
     "Маркировка (КИЗ)" to b.marking,
     "Упаковка" to b.packaging,

@@ -34,9 +34,10 @@ class Sync(private val db: Db, private val store: Store) {
     companion object {
         /**
          * Версия правил разбора начислений и заказов. 4 — «Досрочная выплата» снова считается расходом,
-         * в заказах появился статус доставки. При повышении все дни загружаются заново.
+         * в заказах появился статус доставки. 5 — продажи с 1 декабря 2026 приводятся к вашей цене и тарифу,
+         * «Пересчёт стоимости услуг» — отдельная статья; перезагружаются только дни с 1 декабря.
          */
-        const val DATA_VERSION = 4
+        const val DATA_VERSION = 5
 
         /** Сколько последних дней заказов обновлять каждый раз: статусы «доставлен» и «отменён» приходят позже. */
         const val ORDER_REFRESH_DAYS = 21L
@@ -94,6 +95,11 @@ class Sync(private val db: Db, private val store: Store) {
         }
 
         // Правила разбора поменялись — старые дни пересчитаем, скачав заново.
+        // С версии 4 на 5 поменялся только разбор декабря — перекачиваем дни с 1 декабря, остальное не трогаем.
+        if (store.dataVersion == 4) {
+            dao.clearLoadedDaysFrom(app.marzha.core.NEW_RULES_DATE)
+            store.dataVersion = DATA_VERSION
+        }
         val reloadAll = store.dataVersion < DATA_VERSION
         if (reloadAll) {
             dao.clearLoadedDays()

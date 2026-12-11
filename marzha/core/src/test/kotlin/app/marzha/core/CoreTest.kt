@@ -82,6 +82,29 @@ class CoreTest {
     }
 
     @Test
+    fun decemberAccrualsNormalisedToListPrice() {
+        // Скидка больше тарифа: Ozon записал реализацию 485,47, комиссию 5,75 (1% от тарифной 575,12),
+        // а «Пересчётом» вернул 51,16. На руки 530,88 = 1106 × (1 − 52%).
+        val t = FeeTypes.parse("""{"accrual_types":[{"id":9,"name":"Пересчёт стоимости услуг"}]}""")
+        assertEquals(FeeClass.DISCOUNT_ADJ, t.classOf(9))
+        val text = """{"accruals":[
+          {"date":"2026-12-10","total_amount":{"amount":"479.72"},"posting":{"products":[{"sku":5,"quantity":1,
+            "commission":{"sale_amount":{"amount":"485.47"},"commission":{"amount":"-5.75"},"seller_price":{"amount":"1106"},
+            "sale_commission":{"amount":"-575.12"}},"delivery":{}}]}},
+          {"date":"2026-12-10","total_amount":{"amount":"51.16"},"item_fees":{"fees":[{"sku":5,"fees":[{"type_id":9,"accrued":{"amount":"51.16"}}]}]}}]}"""
+        val row = parseAccruals(text, t, "2026-12-10").rows.single()
+        near(row.sales, 1106.0)
+        near(row.commission, -575.12)
+        near(row.customerPaid, 485.47)
+        // Скидка и её возмещение в сумме ≈ 0, итог совпадает с начисленным Ozon.
+        near(row.discountAdj, (485.47 - 5.75 + 51.16) - (1106 - 575.12))
+        near(row.revenue + row.ozonTotal, 479.72 + 51.16)
+        // Ноябрь не трогаем: там выручка как раньше.
+        val nov = parseAccruals(text.replace("2026-12-10", "2026-11-10"), t, "2026-11-10").rows.single()
+        near(nov.sales, 485.47)
+    }
+
+    @Test
     fun payoutIsNotAnExpense() {
         val t = FeeTypes.parse("""{"accrual_types":[{"id":1,"name":"Выплата продавцу"},{"id":2,"name":"Компенсация за доставку"},
             {"id":3,"name":"Перечисление средств на расчётный счёт"},{"id":4,"name":"Досрочная выплата"},
@@ -369,19 +392,18 @@ class CoreTest {
         assertEquals(240, r.firstBatchUnits)
         assertEquals(Verdict.OK, r.verdict)
         assertEquals(Verdict.LOSS, calcUnit(i.copy(price = 500.0)).verdict)
-        // Правила с 1 декабря 2026: скидка Ozon 20% меньше тарифа 30% — комиссия 10%, на руки столько же, сколько без скидки.
+        // Правила с 1 декабря 2026: на руки всегда цена × (1 − тариф), скидка Ozon возмещается.
         val d = calcUnit(i.copy(ozonDiscount = 0.20))
-        near(d.price, 800.0)
-        near(d.commission, -100.0)
-        near(d.price + d.commission, 1000.0 - 300.0)
-        assertTrue(!d.discountOverCommission)
-        // Скидка 50% больше тарифа 30%: комиссия упирается в 1% от тарифной (3 ₽), разницу Ozon не доплачивает.
+        near(d.paid, 800.0)
+        near(d.recalc, 0.0)
+        near(d.profit, r.profit + 6.0 - 6.0 + (r.acquiring - d.acquiring) * -1.0)
+        // Скидка 50% больше тарифа 30%: Ozon доплачивает пересчётом 1000 × 0,7 − (500 − 3) = 203 ₽.
         val big = calcUnit(i.copy(ozonDiscount = 0.50))
-        near(big.commission, -3.0)
-        near(big.price + big.commission, 497.0)
-        assertTrue(big.discountOverCommission)
-        // Налог — с того, что заплатил покупатель.
-        near(d.tax, -48.0)
+        near(big.paid, 500.0)
+        near(big.recalc, 203.0)
+        near(big.price + big.commission, 700.0)
+        // Налог «с оплаты покупателя» — с того, что заплатил покупатель.
+        near(calcUnit(i.copy(ozonDiscount = 0.20, taxBase = TaxBase.CUSTOMER_PAID)).tax, -48.0)
     }
 
     @Test

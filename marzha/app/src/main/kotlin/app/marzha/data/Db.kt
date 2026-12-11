@@ -40,6 +40,7 @@ data class FinE(
     val date: String, val sku: Long, val soldQty: Int, val returnQty: Int, val sales: Double, val returns: Double,
     val customerPaid: Double, val commission: Double, val logistics: Double, val returnLogistics: Double,
     val ads: Double, val storage: Double, val acquiring: Double, val crossdock: Double, val other: Double,
+    @ColumnInfo(defaultValue = "0") val discountAdj: Double = 0.0,
 )
 
 @Entity(tableName = "orders", primaryKeys = ["date", "sku"])
@@ -96,8 +97,8 @@ fun ProductE.toCore() = Product(sku, offerId, name, image)
 fun Product.toE() = ProductE(sku, offerId, name, image)
 fun CostE.toCore() = UnitCost(purchase, marking, packaging, other, UnitCost.parseExtras(extras))
 fun UnitCost.toE(sku: Long) = CostE(sku, purchase, marking, packaging, other, extrasText())
-fun FinE.toCore() = FinDay(date, sku, soldQty, returnQty, sales, returns, customerPaid, commission, logistics, returnLogistics, ads, storage, acquiring, crossdock, other)
-fun FinDay.toE() = FinE(date, sku, soldQty, returnQty, sales, returns, customerPaid, commission, logistics, returnLogistics, ads, storage, acquiring, crossdock, other)
+fun FinE.toCore() = FinDay(date, sku, soldQty, returnQty, sales, returns, customerPaid, commission, logistics, returnLogistics, ads, storage, acquiring, crossdock, other, discountAdj)
+fun FinDay.toE() = FinE(date, sku, soldQty, returnQty, sales, returns, customerPaid, commission, logistics, returnLogistics, ads, storage, acquiring, crossdock, other, discountAdj)
 fun OrderE.toCore() = OrderDay(date, sku, orderedQty, orderedSum, cancelledQty, deliveredQty)
 fun OrderDay.toE() = OrderE(date, sku, orderedQty, orderedSum, cancelledQty, deliveredQty)
 fun StockE.toCore() = Stock(sku, fbo, fbs, inTransit, returning)
@@ -147,6 +148,7 @@ interface AppDao {
 
     @Query("SELECT date FROM loaded_day") suspend fun loadedDays(): List<String>
     @Query("DELETE FROM loaded_day") suspend fun clearLoadedDays()
+    @Query("DELETE FROM loaded_day WHERE date >= :from") suspend fun clearLoadedDaysFrom(from: String)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putLoadedDay(row: LoadedDayE)
 
     @Query("SELECT * FROM acc_type WHERE date >= :from AND date <= :to") suspend fun accTypes(from: String, to: String): List<AccTypeE>
@@ -160,7 +162,7 @@ interface AppDao {
 
 @Database(
     entities = [ProductE::class, CostE::class, FinE::class, OrderE::class, StockE::class, ExpenseE::class, AdE::class, LoadedDayE::class, AccTypeE::class, ClusterStockE::class, SupplyE::class, SupplyItemE::class],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class Db : RoomDatabase() {
@@ -219,13 +221,20 @@ abstract class Db : RoomDatabase() {
             }
         }
 
+        /** Версия 7: статья «Скидки Ozon и пересчёт» (правила с 1 декабря 2026). */
+        private val migration6to7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE fin ADD COLUMN discountAdj REAL NOT NULL DEFAULT 0")
+            }
+        }
+
         private val instances = HashMap<String, Db>()
 
         /** База кабинета: у каждого кабинета свой файл. */
         fun get(context: Context, name: String = "marzha.db"): Db = synchronized(this) {
             instances.getOrPut(name) {
                 Room.databaseBuilder(context.applicationContext, Db::class.java, name)
-                    .addMigrations(migration1to2, migration2to3, migration3to4, migration4to5, migration5to6)
+                    .addMigrations(migration1to2, migration2to3, migration3to4, migration4to5, migration5to6, migration6to7)
                     .fallbackToDestructiveMigration()
                     .build()
             }

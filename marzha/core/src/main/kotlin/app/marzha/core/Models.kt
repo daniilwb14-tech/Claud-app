@@ -57,10 +57,12 @@ data class FinDay(
     val acquiring: Double = 0.0,
     val crossdock: Double = 0.0,
     val other: Double = 0.0,
+    /** С 1 декабря 2026: скидка Ozon, фактическая комиссия и «Пересчёт стоимости услуг» — в сумме около нуля. */
+    val discountAdj: Double = 0.0,
 ) {
     val revenue: Double get() = sales + returns
     val ozonTotal: Double
-        get() = commission + logistics + returnLogistics + ads + storage + acquiring + crossdock + other
+        get() = commission + logistics + returnLogistics + ads + storage + acquiring + crossdock + other + discountAdj
 
     operator fun plus(o: FinDay) = copy(
         soldQty = soldQty + o.soldQty,
@@ -76,6 +78,7 @@ data class FinDay(
         acquiring = acquiring + o.acquiring,
         crossdock = crossdock + o.crossdock,
         other = other + o.other,
+        discountAdj = discountAdj + o.discountAdj,
     )
 }
 
