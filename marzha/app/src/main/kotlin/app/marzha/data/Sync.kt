@@ -2,6 +2,7 @@ package app.marzha.data
 
 import androidx.room.withTransaction
 import app.marzha.core.ApiException
+import app.marzha.core.HttpTransport
 import app.marzha.core.OzonClient
 import app.marzha.core.PerformanceClient
 import app.marzha.core.Product
@@ -51,40 +52,19 @@ class Sync(private val db: Db, private val store: Store) {
         val products = api.products()
         if (products.isNotEmpty()) dao.putProducts(products.map { it.toE() })
 
-        progress("Остатки и поставки…")
+        progress("Остатки…")
         try {
             val res = api.stocks()
-            // Поставки: что реально едет. Если Ozon их не отдал — остаёмся на аналитике остатков.
-            val supplies = try {
-                api.supplies(today)
-            } catch (e: Exception) {
-                if (e is ApiException && e.code == 401) throw e
-                warnings += "Поставки не загрузились (${describeError(e)}). «Едет на склад» взято из аналитики остатков."
-                null
-            }
-            val bySku = supplies?.let { inTransitBySku(it) }
-            val byCluster = supplies?.let { inTransitBySkuCluster(it) }
-            val stocks = if (bySku == null) res.stocks else res.stocks.map { it.copy(inTransit = bySku[it.sku] ?: 0) }
             // Строки по складам одного кластера сводим заранее: ключ таблицы — товар и кластер.
+            // «Едет» здесь — из аналитики остатков; в конце загрузки его уточнят отгруженные поставки.
             val clusters = res.clusters.groupBy { it.sku to it.clusterId }.map { (_, l) -> l.reduce { a, b -> a + b } }
-                .map { c -> if (byCluster == null) c else c.copy(transit = byCluster[c.sku to c.clusterId] ?: 0) }
             db.withTransaction {
                 dao.deleteStocks()
-                dao.putStocks(stocks.map { it.toE() })
+                dao.putStocks(res.stocks.map { it.toE() })
                 // Аналитика может не ответить — тогда оставляем прошлую разбивку, а не стираем её.
                 if (clusters.isNotEmpty()) {
                     dao.deleteClusterStocks()
                     dao.putClusterStocks(clusters.map { it.toE() })
-                }
-                if (supplies != null) {
-                    dao.deleteSupplies()
-                    dao.deleteSupplyItems()
-                    dao.putSupplies(supplies.map { it.toE() })
-                    dao.putSupplyItems(
-                        supplies.flatMap { s ->
-                            s.items.groupBy { it.sku }.map { (sku, l) -> SupplyItemE(s.supplyId, sku, l.first().offerId, l.first().name, l.sumOf { it.qty }) }
-                        }
-                    )
                 }
             }
             // Товары, которых нет в списке карточек (например, архивные), но есть на остатках.
@@ -191,6 +171,41 @@ class Sync(private val db: Db, private val store: Store) {
                     " Расходы на рекламу в прибыли всё равно учтены — они берутся из начислений."
             }
         }
+        // Поставки — в самом конце: у этих методов Ozon жёсткие лимиты, и они не должны задерживать основные цифры.
+        // Не больше 3 попыток на запрос и полутора минут на всё; что не успели — догрузится при следующем обновлении.
+        try {
+            val supplyApi = OzonClient(store.clientId, store.apiKey, HttpTransport(attempts = 3))
+            val r = supplyApi.supplies(today, deadline = System.currentTimeMillis() + 90_000, progress = progress)
+            val supplies = r.supplies
+            db.withTransaction {
+                dao.deleteSupplies()
+                dao.deleteSupplyItems()
+                dao.putSupplies(supplies.map { it.toE() })
+                dao.putSupplyItems(
+                    supplies.flatMap { s ->
+                        s.items.groupBy { it.sku }.map { (sku, l) -> SupplyItemE(s.supplyId, sku, l.first().offerId, l.first().name, l.sumOf { it.qty }) }
+                    }
+                )
+                // «Едет» считаем по поставкам, только если состав всех едущих поставок загружен. Иначе — аналитика остатков.
+                if (r.transitComplete) {
+                    val bySku = inTransitBySku(supplies)
+                    val byCluster = inTransitBySkuCluster(supplies)
+                    val stocks = dao.stocks().map { it.toCore() }
+                    dao.deleteStocks()
+                    dao.putStocks(stocks.map { it.copy(inTransit = bySku[it.sku] ?: 0).toE() })
+                    val clusters = dao.clusterStocks().map { it.toCore() }
+                    if (clusters.isNotEmpty()) {
+                        dao.deleteClusterStocks()
+                        dao.putClusterStocks(clusters.map { it.copy(transit = byCluster[it.sku to it.clusterId] ?: 0).toE() })
+                    }
+                }
+            }
+            if (!r.transitComplete) warnings += "Ozon медленно отдаёт поставки — загрузили не все. «Едет на склад» пока взято из аналитики остатков; при следующем обновлении догрузится."
+        } catch (e: Exception) {
+            if (e is ApiException && e.code == 401) throw e
+            warnings += "Поставки не загрузились (${describeError(e)}). «Едет на склад» взято из аналитики остатков."
+        }
+
         store.lastSync = System.currentTimeMillis()
         return SyncResult(loaded, failed, warnings.joinToString("\n\n").ifEmpty { null })
     }

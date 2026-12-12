@@ -69,6 +69,9 @@ fun describeError(e: Throwable): String = when {
     else -> e.message ?: e.toString()
 }
 
+/** Поставки и признак, что состав всех едущих поставок загружен (тогда по ним можно считать «едет»). */
+class SuppliesResult(val supplies: List<Supply>, val transitComplete: Boolean)
+
 /** Остатки: по товарам, артикулы и разбивка по кластерам (пустая, если аналитика недоступна). */
 class StocksResult(val stocks: List<Stock>, val offers: Map<Long, String>, val clusters: List<ClusterStock>)
 
@@ -176,12 +179,22 @@ class OzonClient(
     /**
      * Поставки FBO: незавершённые (созданные, едущие, на приёмке, с проблемами) и принятые за последние [doneDays] дней,
      * с товарным составом. Отменённые не загружаются.
+     *
+     * У методов поставок Ozon жёсткие лимиты частоты, поэтому загрузка ограничена по времени: к [deadline]
+     * возвращается то, что успели. Состав сначала грузится у едущих поставок — только они нужны для остатков.
      */
-    fun supplies(today: LocalDate, doneDays: Long = 21, maxOrders: Int = 300): List<Supply> {
+    fun supplies(
+        today: LocalDate,
+        deadline: Long = Long.MAX_VALUE,
+        progress: (String) -> Unit = {},
+        doneDays: Long = 21,
+        maxOrders: Int = 200,
+    ): SuppliesResult {
         fun ids(states: List<String>, pages: Int): List<Long> {
             val out = ArrayList<Long>()
             var last = ""
             for (page in 0 until pages) {
+                if (System.currentTimeMillis() > deadline) break
                 val (list, next) = parseSupplyIds(post("/v3/supply-order/list", buildJsonObject {
                     putJsonObject("filter") { putJsonArray("states") { states.forEach { add(JsonPrimitive(it)) } } }
                     put("last_id", last)
@@ -195,17 +208,19 @@ class OzonClient(
             }
             return out
         }
+        progress("Поставки: список…")
         val active = ids(
             listOf(
                 "DATA_FILLING", "READY_TO_SUPPLY", "ACCEPTED_AT_SUPPLY_WAREHOUSE", "IN_TRANSIT",
                 "ACCEPTANCE_AT_STORAGE_WAREHOUSE", "REPORTS_CONFIRMATION_AWAITING", "REPORT_REJECTED",
                 "REJECTED_AT_SUPPLY_WAREHOUSE", "OVERDUE",
             ),
-            pages = 3,
+            pages = 2,
         )
         val done = ids(listOf("COMPLETED"), pages = 1)
         val supplies = ArrayList<Supply>()
         for (chunk in (active + done).distinct().chunked(50)) {
+            if (System.currentTimeMillis() > deadline) break
             supplies += parseSupplyOrders(post("/v3/supply-order/get", buildJsonObject {
                 putJsonArray("order_ids") { chunk.forEach { add(JsonPrimitive(it.toString())) } }
             }))
@@ -213,22 +228,35 @@ class OzonClient(
         val since = today.minusDays(doneDays).toString()
         // Принятые давно — уже в остатках склада, в списке не нужны.
         val keep = supplies.filter { it.stage != SupplyStage.CANCELLED && (it.stage != SupplyStage.ARRIVED || it.updated.take(10) >= since) }
-        return keep.map { s ->
-            if (s.bundleId.isEmpty()) return@map s
-            val items = ArrayList<SupplyItem>()
+        // Сначала состав едущих (нужен для остатков), потом остальных — сколько успеем.
+        val order = keep.sortedBy { if (it.stage == SupplyStage.ON_THE_WAY) 0 else 1 }
+        val items = HashMap<Long, List<SupplyItem>>()
+        for ((n, s) in order.withIndex()) {
+            if (s.bundleId.isEmpty()) continue
+            if (System.currentTimeMillis() > deadline) break
+            progress("Поставки: состав ${n + 1} из ${order.size}")
+            val list = ArrayList<SupplyItem>()
             var last = ""
-            for (page in 0 until 20) {
-                val (list, next, more) = parseSupplyBundle(post("/v1/supply-order/bundle", buildJsonObject {
-                    putJsonArray("bundle_ids") { add(JsonPrimitive(s.bundleId)) }
-                    put("limit", 100)
-                    if (last.isNotEmpty()) put("last_id", last)
-                }))
-                items += list
-                if (!more || next.isEmpty() || next == last) break
-                last = next
+            try {
+                for (page in 0 until 10) {
+                    val (part, next, more) = parseSupplyBundle(post("/v1/supply-order/bundle", buildJsonObject {
+                        putJsonArray("bundle_ids") { add(JsonPrimitive(s.bundleId)) }
+                        put("limit", 100)
+                        if (last.isNotEmpty()) put("last_id", last)
+                    }))
+                    list += part
+                    if (!more || next.isEmpty() || next == last) break
+                    last = next
+                }
+                items[s.supplyId] = list
+            } catch (e: ApiException) {
+                if (e.code == 401 || e.code == 403) throw e
+                // Состав одной поставки не отдали — остальные всё равно грузим.
             }
-            s.copy(items = items)
         }
+        val out = keep.map { s -> items[s.supplyId]?.let { s.copy(items = it) } ?: s }
+        val complete = keep.filter { it.stage == SupplyStage.ON_THE_WAY }.all { it.supplyId in items || it.bundleId.isEmpty() }
+        return SuppliesResult(out, complete)
     }
 
     /** Справочник видов начислений. */
