@@ -69,6 +69,12 @@ fun describeError(e: Throwable): String = when {
     else -> e.message ?: e.toString()
 }
 
+/** Заказы по дням и товарам, названия товаров и заказы по 10-минуткам дня (для сравнения «к этому часу»). */
+class OrdersResult(val rows: List<OrderDay>, val names: Map<Long, Product>, val slots: List<OrderSlot>) {
+    operator fun component1() = rows
+    operator fun component2() = names
+}
+
 /** Поставки и признак, что состав всех едущих поставок загружен (тогда по ним можно считать «едет»). */
 class SuppliesResult(val supplies: List<Supply>, val transitComplete: Boolean)
 
@@ -292,9 +298,10 @@ class OzonClient(
     }
 
     /** Заказы FBO и FBS за дни [from; to] по московскому времени. */
-    fun orders(from: LocalDate, to: LocalDate): Pair<List<OrderDay>, Map<Long, Product>> {
+    fun orders(from: LocalDate, to: LocalDate): OrdersResult {
         val map = LinkedHashMap<String, OrderDay>()
         val names = HashMap<Long, Product>()
+        val slots = LinkedHashMap<String, OrderSlot>()
         val since = from.atStartOfDay(MOSCOW).withZoneSameInstant(ZoneOffset.UTC).toInstant().toString()
         val till = to.plusDays(1).atStartOfDay(MOSCOW).withZoneSameInstant(ZoneOffset.UTC).toInstant().minusSeconds(1).toString()
         for (path in listOf("/v3/posting/fbo/list", "/v4/posting/fbs/list")) {
@@ -326,12 +333,17 @@ class OzonClient(
                     map[key] = map[key]?.plus(r) ?: r
                 }
                 for ((sku, pr) in p.names) names.putIfAbsent(sku, pr)
+                for (sl in p.slots) {
+                    if (sl.date < from.toString() || sl.date > to.toString()) continue
+                    val k = sl.date + "|" + sl.slot
+                    slots[k] = slots[k]?.plus(sl) ?: sl
+                }
                 if (!p.hasNext || p.cursor.isEmpty() || p.cursor == cursor || p.count == 0) break
                 cursor = p.cursor
                 page++
             }
         }
-        return map.values.toList() to names
+        return OrdersResult(map.values.toList(), names, slots.values.toList())
     }
 }
 

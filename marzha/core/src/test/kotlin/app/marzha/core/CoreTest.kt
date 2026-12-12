@@ -180,6 +180,8 @@ class CoreTest {
         assertEquals(2, day.orderedQty)
         near(day.orderedSum, 3000.0)
         assertEquals("А-1", p.names[100L]?.offerId)
+        // 22:30 UTC = 01:30 по Москве → 10-минутка №9; отменённый в 08:00 UTC = 11:00 МСК → №66.
+        assertEquals(setOf(OrderSlot("2026-11-15", 9, 2, 3000.0), OrderSlot("2026-11-16", 66, 1, 1500.0)), p.slots.toSet())
     }
 
     @Test

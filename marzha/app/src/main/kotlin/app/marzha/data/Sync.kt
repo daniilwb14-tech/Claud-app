@@ -141,12 +141,14 @@ class Sync(private val db: Db, private val store: Store) {
         for ((i, r) in ranges.sortedByDescending { it.first }.withIndex()) {
             progress("Заказы: ${i + 1} из ${ranges.size}")
             try {
-                val (rows, names) = api.orders(r.first, r.second)
+                val res = api.orders(r.first, r.second)
                 db.withTransaction {
                     dao.deleteOrders(r.first.toString(), r.second.toString())
-                    dao.putOrders(rows.map { it.toE() })
+                    dao.putOrders(res.rows.map { it.toE() })
+                    dao.deleteOrderSlots(r.first.toString(), r.second.toString())
+                    dao.putOrderSlots(res.slots.map { OrderSlotE(it.date, it.slot, it.qty, it.sum) })
                 }
-                dao.addProducts(names.values.map { it.toE() })
+                dao.addProducts(res.names.values.map { it.toE() })
             } catch (e: Exception) {
                 if (e is ApiException && (e.code == 401 || e.code == 403)) throw e
                 ordersFailed++

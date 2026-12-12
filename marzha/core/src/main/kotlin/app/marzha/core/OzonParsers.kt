@@ -356,7 +356,23 @@ fun parseAccruals(text: String, types: FeeTypes, fallbackDate: String): FinPage 
 
 // ───────────────────────── Заказы ─────────────────────────
 
-class OrdersPage(val rows: List<OrderDay>, val cursor: String, val hasNext: Boolean, val count: Int, val names: Map<Long, Product>)
+/** Заказы за 10 минут дня по Москве (slot = минута дня ÷ 10): чтобы сравнивать «сегодня к этому часу» со «вчера к этому часу». */
+data class OrderSlot(val date: String, val slot: Int, val qty: Int, val sum: Double) {
+    operator fun plus(o: OrderSlot) = copy(qty = qty + o.qty, sum = sum + o.sum)
+}
+
+/** Номер 10-минутки дня по московскому времени. */
+fun moscowSlot(iso: String): Int? = try {
+    val t = OffsetDateTime.parse(iso).atZoneSameInstant(MOSCOW)
+    (t.hour * 60 + t.minute) / 10
+} catch (e: Exception) {
+    null
+}
+
+class OrdersPage(
+    val rows: List<OrderDay>, val cursor: String, val hasNext: Boolean, val count: Int, val names: Map<Long, Product>,
+    val slots: List<OrderSlot> = emptyList(),
+)
 
 /** Страница /v3/posting/fbo/list или /v4/posting/fbs/list → заказы по дням и товарам. */
 fun parsePostings(text: String): OrdersPage {
@@ -366,9 +382,12 @@ fun parsePostings(text: String): OrdersPage {
     val postings = box.arr("postings").ifEmpty { root.arr("result") }
     val map = LinkedHashMap<String, OrderDay>()
     val names = HashMap<Long, Product>()
+    val slots = LinkedHashMap<String, OrderSlot>()
     for (p in postings) {
-        val date = moscowDate(p.str("in_process_at").ifEmpty { p.str("created_at") })
+        val at = p.str("in_process_at").ifEmpty { p.str("created_at") }
+        val date = moscowDate(at)
         if (date.isEmpty()) continue
+        val slot = moscowSlot(at)
         val status = p.str("status")
         val cancelled = status == "cancelled"
         val delivered = status == "delivered"
@@ -380,12 +399,17 @@ fun parsePostings(text: String): OrdersPage {
             val key = "$date|$sku"
             map[key] = map[key]?.plus(row) ?: row
             if (sku !in names) names[sku] = Product(sku, item.str("offer_id"), item.str("name"))
+            if (slot != null) {
+                val s = OrderSlot(date, slot, qty, row.orderedSum)
+                val k = "$date|$slot"
+                slots[k] = slots[k]?.plus(s) ?: s
+            }
         }
     }
     return OrdersPage(
         map.values.toList(), box.str("cursor"),
         ((box as? JsonObject)?.get("has_next") as? JsonPrimitive)?.content == "true",
-        postings.size, names,
+        postings.size, names, slots.values.toList(),
     )
 }
 

@@ -30,6 +30,10 @@ data class WidgetData(
     val ordered: Int, val orderedSum: Double,
     val sold: Int, val soldSum: Double,
     val orderedYesterday: Int, val soldYesterday: Int,
+    /** Заказы вчера к этому же времени; null — почасовых данных за вчера нет (тогда сравниваем с полным днём). */
+    val orderedYesterdayByNow: Int?,
+    /** Время, к которому сравниваем, «14:30». */
+    val now: String,
     val lastSync: Long,
     val connected: Boolean,
 )
@@ -83,12 +87,17 @@ class MarzhaWidget : AppWidgetProvider() {
             val orders = dao.orders(yesterday.toString(), today.toString())
             val fin = dao.fin(yesterday.toString(), today.toString())
             fun o(d: LocalDate) = orders.filter { it.date == d.toString() }
+            val clock = java.time.LocalTime.now(MOSCOW)
+            val nowSlot = (clock.hour * 60 + clock.minute) / 10
+            val ySlots = dao.orderSlots(yesterday.toString(), yesterday.toString())
             fun f(d: LocalDate) = fin.filter { it.date == d.toString() && it.sku != 0L }
             return WidgetData(
                 profile = p.name,
                 ordered = o(today).sumOf { it.orderedQty }, orderedSum = o(today).sumOf { it.orderedSum },
                 sold = f(today).sumOf { it.soldQty - it.returnQty }, soldSum = f(today).sumOf { it.sales + it.returns },
                 orderedYesterday = o(yesterday).sumOf { it.orderedQty },
+                orderedYesterdayByNow = if (ySlots.isEmpty()) null else ySlots.filter { it.slot <= nowSlot }.sumOf { it.qty },
+                now = "%02d:%02d".format(clock.hour, clock.minute),
                 soldYesterday = f(yesterday).sumOf { it.soldQty - it.returnQty },
                 lastSync = store.lastSync,
                 connected = store.hasKeys || store.demo,
@@ -102,12 +111,12 @@ class MarzhaWidget : AppWidgetProvider() {
             else -> DecimalFormat("#,##0", symbols).format(v) + " ₽"
         }
 
-        /** «▲ 12% к вчера» — вчера целиком, сегодня ещё идёт. */
-        private fun delta(now: Int, before: Int): String = when {
-            before <= 0 -> if (now > 0) "вчера 0" else ""
+        /** «▲ 12% · вчера к 14:30: 812». [label] — с чем сравниваем. */
+        private fun delta(now: Int, before: Int, label: String): String = when {
+            before <= 0 -> if (now > 0) "$label: 0" else ""
             else -> {
                 val pct = (now - before) * 100.0 / before
-                (if (pct >= 0) "▲ " else "▼ ") + DecimalFormat("0", symbols).format(kotlin.math.abs(pct)) + "% · вчера ${qty(before)}"
+                (if (pct >= 0) "▲ " else "▼ ") + DecimalFormat("0", symbols).format(kotlin.math.abs(pct)) + "% · $label: ${qty(before)}"
             }
         }
 
@@ -125,10 +134,15 @@ class MarzhaWidget : AppWidgetProvider() {
             )
             views.setTextViewText(R.id.w_orders, "${qty(d.ordered)} шт")
             views.setTextViewText(R.id.w_orders_sum, rub(d.orderedSum))
-            views.setTextViewText(R.id.w_orders_delta, delta(d.ordered, d.orderedYesterday))
+            // Заказы — к вчерашнему дню на это же время; если почасовых данных нет — к вчерашнему дню целиком.
+            views.setTextViewText(
+                R.id.w_orders_delta,
+                d.orderedYesterdayByNow?.let { delta(d.ordered, it, "вчера к ${d.now}") } ?: delta(d.ordered, d.orderedYesterday, "вчера за день"),
+            )
             views.setTextViewText(R.id.w_sold, "${qty(d.sold)} шт")
             views.setTextViewText(R.id.w_sold_sum, rub(d.soldSum))
-            views.setTextViewText(R.id.w_sold_delta, delta(d.sold, d.soldYesterday))
+            // У выкупов Ozon даёт только дату начисления, без времени — сравниваем с вчерашним днём целиком.
+            views.setTextViewText(R.id.w_sold_delta, delta(d.sold, d.soldYesterday, "вчера за день"))
 
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             val refresh = Intent(context, MarzhaWidget::class.java).setAction(ACTION_REFRESH)

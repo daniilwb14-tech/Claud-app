@@ -79,6 +79,10 @@ data class ClusterStockE(
 fun ClusterStockE.toCore() = ClusterStock(sku, clusterId, cluster, available, transit, returning, perDay)
 fun ClusterStock.toE() = ClusterStockE(sku, clusterId, cluster, available, transit, returning, perDay)
 
+/** Заказы за 10-минутку дня по Москве — для сравнения «сегодня к этому времени» со вчера. */
+@Entity(tableName = "order_slot", primaryKeys = ["date", "slot"])
+data class OrderSlotE(val date: String, val slot: Int, val qty: Int, val sum: Double)
+
 /** Поставка FBO на склад Ozon. */
 @Entity(tableName = "supply")
 data class SupplyE(
@@ -134,6 +138,10 @@ interface AppDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putExpenses(rows: List<ExpenseE>)
     @Query("DELETE FROM expense WHERE id = :id") suspend fun deleteExpense(id: Long)
 
+    @Query("SELECT * FROM order_slot WHERE date >= :from AND date <= :to") suspend fun orderSlots(from: String, to: String): List<OrderSlotE>
+    @Query("DELETE FROM order_slot WHERE date >= :from AND date <= :to") suspend fun deleteOrderSlots(from: String, to: String)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putOrderSlots(rows: List<OrderSlotE>)
+
     @Query("SELECT * FROM supply") suspend fun supplies(): List<SupplyE>
     @Query("SELECT * FROM supply_item") suspend fun supplyItems(): List<SupplyItemE>
     @Query("DELETE FROM supply") suspend fun deleteSupplies()
@@ -161,8 +169,8 @@ interface AppDao {
 }
 
 @Database(
-    entities = [ProductE::class, CostE::class, FinE::class, OrderE::class, StockE::class, ExpenseE::class, AdE::class, LoadedDayE::class, AccTypeE::class, ClusterStockE::class, SupplyE::class, SupplyItemE::class],
-    version = 7,
+    entities = [ProductE::class, CostE::class, FinE::class, OrderE::class, StockE::class, ExpenseE::class, AdE::class, LoadedDayE::class, AccTypeE::class, ClusterStockE::class, SupplyE::class, SupplyItemE::class, OrderSlotE::class],
+    version = 8,
     exportSchema = false,
 )
 abstract class Db : RoomDatabase() {
@@ -228,13 +236,23 @@ abstract class Db : RoomDatabase() {
             }
         }
 
+        /** Версия 8: заказы по 10-минуткам дня. */
+        private val migration7to8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `order_slot` (`date` TEXT NOT NULL, `slot` INTEGER NOT NULL, `qty` INTEGER NOT NULL, " +
+                        "`sum` REAL NOT NULL, PRIMARY KEY(`date`, `slot`))"
+                )
+            }
+        }
+
         private val instances = HashMap<String, Db>()
 
         /** База кабинета: у каждого кабинета свой файл. */
         fun get(context: Context, name: String = "marzha.db"): Db = synchronized(this) {
             instances.getOrPut(name) {
                 Room.databaseBuilder(context.applicationContext, Db::class.java, name)
-                    .addMigrations(migration1to2, migration2to3, migration3to4, migration4to5, migration5to6, migration6to7)
+                    .addMigrations(migration1to2, migration2to3, migration3to4, migration4to5, migration5to6, migration6to7, migration7to8)
                     .fallbackToDestructiveMigration()
                     .build()
             }
