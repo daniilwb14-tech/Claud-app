@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Маржа</string>
+    <string name="widget_label">Маржа: заказы и выкупы</string>
+    <string name="widget_description">Заказано и выкуплено за сегодня и сравнение со вчера</string>
 </resources>

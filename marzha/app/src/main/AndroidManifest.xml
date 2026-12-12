@@ -21,6 +21,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Виджет на рабочий стол: заказы и выкупы за сегодня. -->
+        <receiver
+            android:name=".bg.MarzhaWidget"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info" />
+        </receiver>
+
         <!-- Отдаёт файл отчёта CSV другим приложениям при «Поделиться». -->
         <provider
             android:name="androidx.core.content.FileProvider"

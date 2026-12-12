@@ -29,6 +29,9 @@ import app.marzha.core.buildStockReport
 import app.marzha.core.campaigns
 import app.marzha.core.demoData
 import app.marzha.core.describeError
+import app.marzha.bg.Background
+import app.marzha.bg.MarzhaWidget
+import app.marzha.bg.SyncGate
 import app.marzha.data.Db
 import app.marzha.data.Profiles
 import app.marzha.data.SupplyItemE
@@ -39,6 +42,7 @@ import app.marzha.data.toE
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
@@ -126,6 +130,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var theme by mutableStateOf(profilesStore.theme)
         private set
+
+    /** Автообновление в фоне, минут; 0 — выключено. */
+    var autoSyncMinutes by mutableStateOf(profilesStore.autoSyncMinutes)
+        private set
+
+    fun chooseAutoSync(minutes: Int) {
+        profilesStore.autoSyncMinutes = minutes
+        autoSyncMinutes = minutes
+        Background.schedule(getApplication(), minutes)
+    }
+
+    /** Возврат в приложение: подхватываем то, что загрузил фон, и запускаем фон, если он ещё не запланирован. */
+    fun onResume() {
+        lastSync = store.lastSync
+        historyFrom = store.historyFrom
+        if (connected) recompute()
+        MarzhaWidget.refreshAll(getApplication())
+    }
 
     fun chooseTheme(name: String) {
         profilesStore.theme = name
@@ -348,6 +370,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun today(): LocalDate = LocalDate.now(MOSCOW)
 
     init {
+        Background.schedule(app, profilesStore.autoSyncMinutes)
         if (connected) {
             recompute()
             // Данные старше трёх часов обновляем сами при запуске.
@@ -470,7 +493,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             var lastShown = 0L
             try {
-                val result = withContext(Dispatchers.IO) {
+                if (SyncGate.mutex.isLocked) syncStatus = "Уже обновляется в фоне — подождите…"
+                val result = SyncGate.mutex.withLock {
+                  withContext(Dispatchers.IO) {
                     sync.run(want, today) { msg ->
                         viewModelScope.launch {
                             // Пока грузился этот кабинет, пользователь мог переключиться на другой.
@@ -484,7 +509,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                     }
+                  }
                 }
+                MarzhaWidget.refreshAll(getApplication())
                 if (gen != generation) return@launch
                 error = result.warning
                 lastResult = when {

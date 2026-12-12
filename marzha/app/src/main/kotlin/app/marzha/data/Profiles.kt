@@ -43,6 +43,11 @@ class Profiles(private val context: Context) {
         get() = p.getString("theme", "GREEN") ?: "GREEN"
         set(v) = p.edit().putString("theme", v).apply()
 
+    /** Автообновление в фоне, раз в столько минут; 0 — выключено. По умолчанию раз в час. */
+    var autoSyncMinutes: Int
+        get() = p.getInt("autoSyncMinutes", 60)
+        set(v) = p.edit().putInt("autoSyncMinutes", v).apply()
+
     /** Новый пустой кабинет; номер не переиспользуется, чтобы не попасть в файлы удалённого. */
     fun add(name: String): Profile {
         val id = maxOf(p.getInt("nextId", 2), (list().maxOfOrNull { it.id } ?: 1) + 1)

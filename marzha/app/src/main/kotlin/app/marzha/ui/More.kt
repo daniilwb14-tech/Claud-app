@@ -216,6 +216,20 @@ fun MoreScreen(vm: AppViewModel, openAds: () -> Unit, openSupport: () -> Unit, o
         // ── Данные ──
         item { SectionTitle("Данные") }
         item { SyncBanner(vm) }
+        item {
+            Panel {
+                Text("Автообновление", fontWeight = FontWeight.SemiBold)
+                Hint("Приложение само подгружает свежие данные в фоне, даже когда закрыто, — открываете, а цифры уже новые. Виджет на рабочем столе обновляется вместе с ним.")
+                Spacer(Modifier.height(8.dp))
+                ChoiceChips(listOf(30 to "30 мин", 60 to "Раз в час", 180 to "Раз в 3 часа", 0 to "Выключено"), vm.autoSyncMinutes, { vm.chooseAutoSync(it) })
+                Hint(
+                    "На некоторых телефонах (Xiaomi, Huawei, Honor, Samsung) система экономит батарею и откладывает фоновую работу. " +
+                        "Если обновляется реже, разрешите «Марже» работу в фоне: Настройки телефона → Приложения → Маржа → Батарея → Без ограничений.",
+                    Modifier.padding(top = 6.dp),
+                )
+                Hint("Виджет: долгое нажатие на рабочем столе → Виджеты → «Маржа».", Modifier.padding(top = 4.dp))
+            }
+        }
         item { CostsFilePanel(vm) }
         item {
             Hint(
