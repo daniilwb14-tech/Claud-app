@@ -105,6 +105,28 @@ class CoreTest {
     }
 
     @Test
+    fun decemberRestoredToListPriceFromNovemberTariff() {
+        // Ноябрь: комиссия по тарифу 52% от выручки по полной цене.
+        val nov = FinDay("2026-11-20", 5, soldQty = 10, sales = 11060.0, commission = -5751.2)
+        // Декабрь, как отдаёт API: выручка = оплата покупателя + пересчёт (485,47 + 51,16), комиссия 1% от тарифной.
+        val dec = FinDay("2026-12-10", 5, soldQty = 1, sales = 536.63, commission = -5.75, customerPaid = 485.47)
+        val t = Tariffs.learn(listOf(nov, dec))
+        near(t.of(5)!!, 0.52, 1e-9)
+        val fixed = normalizeNewRules(listOf(nov, dec), t)
+        assertEquals(nov, fixed[0])
+        near(fixed[1].sales, 1106.0)
+        near(fixed[1].commission, -575.12)
+        near(fixed[1].customerPaid, 485.47)
+        // Прибыль та же, а менеджер 1% — от полной цены, как до 1 декабря.
+        near(fixed[1].revenue + fixed[1].ozonTotal, dec.revenue + dec.ozonTotal)
+        val r = buildReport(LocalDate.of(2026, 12, 10), LocalDate.of(2026, 12, 10), listOf(nov, dec), emptyList(), emptyMap(), emptyMap(), emptyList(),
+            EconSettings(taxPct = 0.0, managerPct = 1.0), t)
+        near(r.total.b.manager, -11.06)
+        // Уже приведённая к вашей цене строка не меняется.
+        near(normalizeNewRules(fixed, t)[1].sales, 1106.0)
+    }
+
+    @Test
     fun payoutIsNotAnExpense() {
         val t = FeeTypes.parse("""{"accrual_types":[{"id":1,"name":"Выплата продавцу"},{"id":2,"name":"Компенсация за доставку"},
             {"id":3,"name":"Перечисление средств на расчётный счёт"},{"id":4,"name":"Досрочная выплата"},

@@ -10,6 +10,10 @@ import android.widget.RemoteViews
 import app.marzha.MainActivity
 import app.marzha.R
 import app.marzha.core.MOSCOW
+import app.marzha.core.NEW_RULES_DATE
+import app.marzha.core.Tariffs
+import app.marzha.core.normalizeNewRules
+import app.marzha.data.toCore
 import app.marzha.data.Db
 import app.marzha.data.Profiles
 import app.marzha.data.Store
@@ -85,7 +89,10 @@ class MarzhaWidget : AppWidgetProvider() {
             val today = LocalDate.now(MOSCOW)
             val yesterday = today.minusDays(1)
             val orders = dao.orders(yesterday.toString(), today.toString())
-            val fin = dao.fin(yesterday.toString(), today.toString())
+            // Декабрьские продажи — по вашей цене, как в приложении (ставки по тарифу из продаж до 1 декабря).
+            val newRules = LocalDate.parse(NEW_RULES_DATE)
+            val tariffs = Tariffs.learn(dao.fin(newRules.minusDays(90).toString(), newRules.minusDays(1).toString()).map { it.toCore() })
+            val fin = normalizeNewRules(dao.fin(yesterday.toString(), today.toString()).map { it.toCore() }, tariffs)
             fun o(d: LocalDate) = orders.filter { it.date == d.toString() }
             val clock = java.time.LocalTime.now(MOSCOW)
             val nowSlot = (clock.hour * 60 + clock.minute) / 10

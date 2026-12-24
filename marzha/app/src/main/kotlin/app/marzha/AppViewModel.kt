@@ -9,6 +9,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import app.marzha.core.ApiException
 import app.marzha.core.CampaignLine
+import app.marzha.core.NEW_RULES_DATE
+import app.marzha.core.Tariffs
 import app.marzha.core.CostsSheet
 import app.marzha.core.Supply
 import app.marzha.core.SupplyItem
@@ -400,11 +402,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val costMap = dao.costs().associate { it.sku to it.toCore() }
                 val exp = dao.expenses().map { it.toCore() }
                 val fin = dao.fin(loadFrom, today.toString()).map { it.toCore() }
+                // Ставки по тарифу — из продаж за 90 дней до 1 декабря 2026: по ним декабрь приводится к вашей цене.
+                val newRules = LocalDate.parse(NEW_RULES_DATE)
+                val tariffs = Tariffs.learn(dao.fin(newRules.minusDays(90).toString(), newRules.minusDays(1).toString()).map { it.toCore() })
                 val orders = dao.orders(loadFrom, today.toString()).map { it.toCore() }
                 val s = store.settings
                 val loaded = if (demo) emptySet() else dao.loadedDays().toSet()
-                val rep = buildReport(from, to, fin, orders, products, costMap, exp, s)
-                val recent = buildReport(recentFrom, recentTo, fin, orders, products, costMap, exp, s)
+                val rep = buildReport(from, to, fin, orders, products, costMap, exp, s, tariffs)
+                val recent = buildReport(recentFrom, recentTo, fin, orders, products, costMap, exp, s, tariffs)
                 // Скорость продаж — по загруженным дням, иначе пропуски в истории занижают её.
                 val recentLoaded = if (demo) null else countDays(recentFrom, recentTo) { it in loaded }
                 val stock = buildStockReport(dao.stocks().map { it.toCore() }, recent, products, costMap, s, recentLoaded?.coerceAtLeast(1))
@@ -415,9 +420,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     e.toCore(itemsBySupply[e.supplyId].orEmpty().map { SupplyItem(it.sku, it.offerId, it.name, it.qty) })
                 }
                 // С 1 декабря 2026 Ozon не начисляет баллы за скидки — для калькулятора берём продажи по новым правилам.
-                val newRules = LocalDate.of(2026, 12, 1)
                 val calcFrom = maxOf(newRules, recentFrom)
-                val calcBase = if (!recentTo.isBefore(calcFrom)) buildReport(calcFrom, recentTo, fin, orders, products, costMap, exp, s) else null
+                val calcBase = if (!recentTo.isBefore(calcFrom)) buildReport(calcFrom, recentTo, fin, orders, products, costMap, exp, s, tariffs) else null
                 val plan = if (clusterRows.isEmpty()) null else buildClusterPlan(clusterRows, recent, products, s)
                 val types = dao.accTypes(from.toString(), to.toString())
                     .groupBy { it.name }

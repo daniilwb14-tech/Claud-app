@@ -178,18 +178,63 @@ fun expensesFor(expenses: List<Expense>, from: LocalDate, to: LocalDate): Double
  * Начисления без привязки к товару (sku = 0) и свои постоянные расходы распределяются по товарам
  * пропорционально выручке — как «ведение кабинета по доле выкупов» в недельной таблице.
  */
+/**
+ * Ставки комиссии по тарифу (ПП) из продаж до 1 декабря 2026, когда комиссия в начислениях была полной.
+ * Нужны, чтобы восстановить вашу цену для продаж по новым правилам.
+ */
+class Tariffs(val bySku: Map<Long, Double>, val all: Double?) {
+    fun of(sku: Long): Double? = bySku[sku] ?: all
+
+    companion object {
+        val NONE = Tariffs(emptyMap(), null)
+
+        /** Комиссия ÷ выручка по каждому товару за дни до [NEW_RULES_DATE]. */
+        fun learn(fin: List<FinDay>): Tariffs {
+            val old = fin.filter { it.date < NEW_RULES_DATE && it.sku != 0L && it.revenue > 0 && it.commission < 0 }
+            fun rate(rows: List<FinDay>): Double? {
+                val rev = rows.sumOf { it.revenue }
+                if (rev <= 0) return null
+                return (-rows.sumOf { it.commission } / rev).takeIf { it in 0.03..0.9 }
+            }
+            val bySku = old.groupBy { it.sku }.mapNotNull { (sku, rows) -> rate(rows)?.let { sku to it } }.toMap()
+            return Tariffs(bySku, rate(old))
+        }
+    }
+}
+
+/**
+ * Продажи с 1 декабря 2026 — к прежнему виду, по вашей цене.
+ *
+ * Ozon теперь пишет в выручку оплату покупателя, а скидку возмещает «Пересчётом стоимости услуг»; на руки за продажу
+ * приходится ровно ваша цена × (1 − ставка по тарифу). Значит, ваша цена = пришло на руки ÷ (1 − ставка), а комиссия —
+ * ваша цена × ставка. Прибыль от этого не меняется, зато выкуп, маржа и процент менеджера считаются от полной цены,
+ * как до 1 декабря. Если продажи уже по вашей цене, пересчёт ничего не меняет. Нет ставки (нет истории) — строка как есть.
+ */
+fun normalizeNewRules(fin: List<FinDay>, tariffs: Tariffs): List<FinDay> = fin.map { r ->
+    if (r.date < NEW_RULES_DATE || r.sku == 0L || r.revenue <= 0) return@map r
+    val rate = tariffs.of(r.sku) ?: return@map r
+    val net = r.revenue + r.commission + r.discountAdj
+    if (net <= 0) return@map r
+    val listed = net / (1 - rate)
+    // Возвраты пересчитываем в той же пропорции, что и всю выручку.
+    val k = listed / r.revenue
+    r.copy(sales = r.sales * k, returns = r.returns * k, commission = -listed * rate, discountAdj = 0.0)
+}
+
 fun buildReport(
     from: LocalDate,
     to: LocalDate,
-    fin: List<FinDay>,
+    finRaw: List<FinDay>,
     orders: List<OrderDay>,
     products: Map<Long, Product>,
     costs: Map<Long, UnitCost>,
     expenses: List<Expense>,
     settings: EconSettings,
+    tariffs: Tariffs = Tariffs.NONE,
 ): Report {
     val f = from.toString()
     val t = to.toString()
+    val fin = normalizeNewRules(finRaw, tariffs)
     val finIn = fin.filter { it.date in f..t }
     val ordIn = orders.filter { it.date in f..t }
 
